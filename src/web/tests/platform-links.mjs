@@ -3,9 +3,11 @@ import { fixture, install } from "./monitor-fixture.mjs";
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 try {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  await install(context, fixture());
+  const { calls } = await install(context, fixture());
+  const figmaLink = "https://www.figma.com/design/light?node-id=182-628";
   const text =
-    "https://github.com/openai/codex**型号Qwen3\n\nhttps://www.figma.com/design/abc画布\n\nhttps://example.com/page**型号Qwen3\n\nhttps://github.com.evil.example/repo\n\n[中文路径](https://example.com/报告?model=Qwen3#result)\n\n`https://github.com/inside-code`";
+    "https://github.com/openai/codex**型号Qwen3\n\nhttps://www.figma.com/design/abc画布\n\nhttps://example.com/page**型号Qwen3\n\nhttps://github.com.evil.example/repo\n\n[中文路径](https://example.com/报告?model=Qwen3#result)\n\n`https://github.com/inside-code`" +
+    `\n\n[浅色 Figma 稿](${figmaLink})`;
   const items = [
     {
       id: "input-links",
@@ -24,11 +26,11 @@ try {
     }),
   );
   const page = await context.newPage();
-  await page.goto("https://127.0.0.1:8765");
+  await page.goto(process.env.SAMAYA_UI_TEST_URL || "https://127.0.0.1:8765");
   await page.locator('.overview-task[data-task-id="demo-5"]').click();
   for (const id of ["input-links", "output-links"]) {
     const root = page.locator(`[data-item-id="${id}"]`);
-    await expect(root.locator("a.platform-link")).toHaveCount(2);
+    await expect(root.locator("a.platform-link")).toHaveCount(3);
     await expect(
       root.locator('a[href="https://github.com/openai/codex"] svg'),
     ).toHaveCount(1);
@@ -44,6 +46,17 @@ try {
     await expect(
       root.locator('a[href="https://github.com/inside-code"]'),
     ).toHaveCount(0);
+    const labeled = root.getByRole("link", { name: "中文路径", exact: true });
+    expect(await labeled.evaluate((el) => el.href)).toBe(
+      "https://example.com/%E6%8A%A5%E5%91%8A?model=Qwen3#result",
+    );
+    const design = root.getByRole("link", {
+      name: "浅色 Figma 稿",
+      exact: true,
+    });
+    await expect(design).toHaveAttribute("href", figmaLink);
+    await expect(design.locator("img")).toHaveCount(1);
+    await expect(root).not.toContainText(figmaLink);
   }
   const url =
     "https://www.figma.com/design/ipSZImft4DhXLzvSNAB4Cg/mina---top-bar?node-id=2966-311&p=f&t=MzQ8uiH6H2nNbu9o-0";
@@ -102,7 +115,41 @@ try {
   await editor.dispatchEvent("compositionend", { data: url });
   await expect(editor.locator(".composer-inline-link")).toHaveCount(1);
   await expect(editor).toHaveText("中文输入" + url);
-  await input.fill(original);
+  const labeledDraft = `[深色 Figma 稿](\n${url}) · [查看详情](https://example.com/page_(test)?n=1#details)`;
+  await input.fill(labeledDraft);
+  const compact = editor.locator("[data-editor-link]");
+  await expect(compact).toHaveText(["深色 Figma 稿", "查看详情"]);
+  await expect(compact.first()).toHaveAttribute("data-href", url);
+  await expect(editor).toHaveText("深色 Figma 稿 · 查看详情");
+  expect(await editor.evaluate((el) => el.value)).toBe(labeledDraft);
+  const copiedMarkdown = await editor.evaluate((el) => {
+    el.select();
+    const data = new DataTransfer();
+    el.dispatchEvent(
+      new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+    el.setSelectionRange(el.value.length);
+    return data.getData("text/plain");
+  });
+  expect(copiedMarkdown).toBe(labeledDraft);
+  await input.press("Control+End");
+  await page.keyboard.insertText("。");
+  expect(await editor.evaluate((el) => el.value)).toBe(labeledDraft + "。");
+  await input.press("Backspace");
+  await input.press("Backspace");
+  await expect(compact).toHaveCount(1);
+  await input.press("Control+z");
+  await expect(compact).toHaveCount(2);
+  await compact.first().dblclick();
+  await expect(compact).toHaveCount(1);
+  await expect(editor).toContainText(url);
+  await editor.blur();
+  await expect(compact).toHaveCount(2);
+  expect(await editor.evaluate((el) => el.value)).toBe(labeledDraft);
   for (const theme of ["vallum", "abyssus"]) {
     await page.evaluate(
       (t) => (document.documentElement.dataset.theme = t),
@@ -120,6 +167,11 @@ try {
       });
     }
   }
+  await input.press("Enter");
+  await expect
+    .poll(() => calls.find(({ action }) => action === "send")?.body.text)
+    .toBe(labeledDraft);
+  await expect(editor).toHaveText("");
   console.log(
     "Input/output platform icons, strict domains, URL boundaries, code literals and responsive checks passed",
   );

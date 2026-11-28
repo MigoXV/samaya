@@ -1,31 +1,24 @@
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import { PlatformLink } from "./PlatformLink";
-import { bareUrlEnd } from "./link-boundaries";
+import { inlineLinks } from "./link-boundaries";
 
 export function InlineLinks({ text }: { text: string }) {
-  // Keep literal code examples intact in user messages.
-  const pattern = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/[^\s<>`]+/gi;
+  const links = useMemo(() => inlineLinks(text), [text]);
   const parts = [];
-  let start = 0;
-  for (const match of text.matchAll(pattern)) {
-    const value = match[0];
-    if (!/^https?:/i.test(value)) continue;
-    const end = bareUrlEnd(value);
-    if (!end) continue;
+  let from = 0;
+  for (const { start, end, href, label } of links) {
     parts.push(
-      <Fragment key={match.index}>
-        {text.slice(start, match.index)}
-        <PlatformLink href={value.slice(0, end)}>
-          {value.slice(0, end)}
-        </PlatformLink>
+      <Fragment key={start}>
+        {text.slice(from, start)}
+        <PlatformLink href={href}>{label ?? href}</PlatformLink>
       </Fragment>,
     );
-    start = match.index + end;
+    from = end;
   }
   return (
     <>
       {parts}
-      {text.slice(start)}
+      {text.slice(from)}
     </>
   );
 }

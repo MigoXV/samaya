@@ -478,7 +478,7 @@
 .composer-link-leading {
   white-space: nowrap;
 }
-.composer-link-leading::before {
+.composer-inline-link[data-platform] .composer-link-leading::before {
   content: "";
   display: inline-block;
   width: 14px;
