@@ -4,7 +4,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { remarkLinkBoundaries, bareUrlEnd } from "../src/link-boundaries.ts";
+import {
+  remarkLinkBoundaries,
+  bareUrlEnd,
+  inlineLinks,
+} from "../src/link-boundaries.ts";
 const render = (text) =>
   renderToStaticMarkup(
     createElement(Markdown, {
@@ -48,16 +52,38 @@ test("explicit Unicode paths, query and hash and code remain intact", () => {
   );
 });
 
-test("composer recognizes the exact Figma URL and keeps all parameters", async () => {
-  const { platformLinks } = await import("../src/link-boundaries.ts");
+test("composer recognizes the exact Figma URL and keeps all parameters", () => {
   const url =
     "https://www.figma.com/design/ipSZImft4DhXLzvSNAB4Cg/mina---top-bar?node-id=2966-311&p=f&t=MzQ8uiH6H2nNbu9o-0";
-  assert.deepEqual(platformLinks(url + "\n好像并没有"), [url]);
-  assert.deepEqual(platformLinks(url + "\n" + url), [url]);
   assert.deepEqual(
-    platformLinks("https://figma.com.evil.example/design/a"),
-    [],
+    inlineLinks(url + "\n好像并没有").map(({ href }) => href),
+    [url],
   );
-  assert.deepEqual(platformLinks("`" + url + "`"), []);
-  assert.deepEqual(platformLinks("没有链接"), []);
+  assert.deepEqual(
+    inlineLinks(url + "\n" + url).map(({ href }) => href),
+    [url, url],
+  );
+  assert.deepEqual(inlineLinks("`" + url + "`"), []);
+  assert.deepEqual(inlineLinks("没有链接"), []);
+});
+
+test("labeled links consume the entire source and preserve the destination", () => {
+  const href = "https://example.com/报告_(正式)?model=Qwen3&v=2#result";
+  const first = `[深色 Figma 稿](\n${href} "预览")`;
+  const second = "[浅色 \\[Figma\\] 稿](https://figma.com/design/light)";
+  const text = `验收：${first} · ${second}。`;
+  assert.deepEqual(
+    inlineLinks(text).map(({ start, end, href, label }) => [
+      text.slice(start, end),
+      href,
+      label,
+    ]),
+    [
+      [first, href, "深色 Figma 稿"],
+      [second, "https://figma.com/design/light", "浅色 [Figma] 稿"],
+    ],
+  );
+  assert.deepEqual(inlineLinks("`" + first.replace("\n", " ") + "`"), []);
+  assert.deepEqual(inlineLinks("![图](https://example.com/image.png)"), []);
+  assert.deepEqual(inlineLinks("[危险链接](javascript:alert(1))"), []);
 });
