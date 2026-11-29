@@ -761,10 +761,10 @@ export function ComposerInput({
           value={value}
           rows={1}
           disabled={disabled}
-          onChange={(e) => {
+          onValueChange={(text, caret) => {
             recall.current = null;
-            change(e.target.value);
-            setCaret(e.target.selectionStart);
+            change(text);
+            setCaret(caret);
           }}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onPaste={(event) => {

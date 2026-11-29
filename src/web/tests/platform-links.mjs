@@ -2,7 +2,10 @@ import { chromium, expect } from "@playwright/test";
 import { fixture, install } from "./monitor-fixture.mjs";
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 try {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
   const { calls } = await install(context, fixture());
   const figmaLink = "https://www.figma.com/design/light?node-id=182-628";
   const text =
@@ -26,6 +29,8 @@ try {
     }),
   );
   const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(process.env.SAMAYA_UI_TEST_URL || "https://127.0.0.1:8765");
   await page.locator('.overview-task[data-task-id="demo-5"]').click();
   for (const id of ["input-links", "output-links"]) {
@@ -167,6 +172,32 @@ try {
       });
     }
   }
+  const suffix = " 目前为止，这个设计稿的页面在哪里呀";
+  const bareDraft = url + suffix;
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const draftValue = () => editor.evaluate((el) => el.value);
+  const operationCount = calls.length;
+  for (const draft of [bareDraft, labeledDraft]) {
+    await input.fill(draft);
+    await input.press("Control+a");
+    await input.press("Control+x");
+    await expect(editor).toBeFocused();
+    await expect.poll(draftValue).toBe("");
+    expect(await clipboard()).toBe(draft);
+    await input.press("Control+z");
+    await expect.poll(draftValue).toBe(draft);
+  }
+  await input.fill(bareDraft);
+  await editor.evaluate((el, end) => el.setSelectionRange(0, end), url.length);
+  await page.keyboard.press("Control+x");
+  await expect(editor).toBeFocused();
+  await expect.poll(draftValue).toBe(suffix);
+  expect(await clipboard()).toBe(url);
+  await page.keyboard.insertText("继续输入");
+  await expect.poll(draftValue).toBe("继续输入" + suffix);
+  expect(calls).toHaveLength(operationCount);
+  expect(errors).toEqual([]);
+  await input.fill(labeledDraft);
   await input.press("Enter");
   await expect
     .poll(() => calls.find(({ action }) => action === "send")?.body.text)

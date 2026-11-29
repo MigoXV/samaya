@@ -6,7 +6,6 @@ import {
 } from "react";
 import type {
   ComponentProps,
-  ChangeEvent,
   KeyboardEvent,
   ClipboardEvent,
   SyntheticEvent,
@@ -24,7 +23,9 @@ function sourceLink(node: Node): HTMLElement | null {
 // editor exposes the original text to selection, clipboard and submission.
 export const ComposerEditor = forwardRef<
   HTMLTextAreaElement,
-  ComponentProps<"textarea">
+  Omit<ComponentProps<"textarea">, "onChange"> & {
+    onValueChange: (text: string, caret: number) => void;
+  }
 >(function ComposerEditor(props, ref) {
   const root = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
@@ -168,10 +169,10 @@ export const ComposerEditor = forwardRef<
     if (active)
       select(Math.min(start, text.length), Math.min(end, text.length));
   }
-  function change(event: SyntheticEvent) {
+  function change() {
     const text = value();
+    const [start, end] = offsets();
     if (!composing.current) {
-      const [start, end] = offsets();
       if (history.current[historyIndex.current].text !== text) {
         history.current.splice(historyIndex.current + 1);
         history.current.push({ text, start, end });
@@ -180,9 +181,7 @@ export const ComposerEditor = forwardRef<
       }
       decorate(text);
     }
-    latest.current.onChange?.(
-      event as unknown as ChangeEvent<HTMLTextAreaElement>,
-    );
+    latest.current.onValueChange(text, start);
   }
   function undo(event: SyntheticEvent, redo = false) {
     event.preventDefault();
@@ -196,17 +195,15 @@ export const ComposerEditor = forwardRef<
     const snapshot = history.current[historyIndex.current];
     decorate(snapshot.text);
     select(snapshot.start, snapshot.end);
-    latest.current.onChange?.(
-      event as unknown as ChangeEvent<HTMLTextAreaElement>,
-    );
+    latest.current.onValueChange(snapshot.text, snapshot.start);
   }
-  function insertText(text: string, event: SyntheticEvent) {
+  function insertText(text: string) {
     const [start, end] = offsets();
     Object.assign(history.current[historyIndex.current], { start, end });
     root.current!.textContent =
       value().slice(0, start) + text + value().slice(end);
     select(start + text.length);
-    change(event);
+    change();
   }
   useImperativeHandle(ref, () => {
     const el = root.current!;
@@ -258,9 +255,9 @@ export const ComposerEditor = forwardRef<
       onCompositionStart={() => {
         composing.current = true;
       }}
-      onCompositionEnd={(event) => {
+      onCompositionEnd={() => {
         composing.current = false;
-        change(event);
+        change();
       }}
       onDoubleClick={(event) => {
         const target = event.target;
@@ -304,7 +301,7 @@ export const ComposerEditor = forwardRef<
           !event.nativeEvent.isComposing
         ) {
           event.preventDefault();
-          insertText("\n", event);
+          insertText("\n");
         }
       }}
       onPaste={(event) => {
@@ -316,7 +313,7 @@ export const ComposerEditor = forwardRef<
           event.clipboardData.getData("text/plain")
         ) {
           event.preventDefault();
-          insertText(event.clipboardData.getData("text/plain"), event);
+          insertText(event.clipboardData.getData("text/plain"));
         }
       }}
       onCopy={(event) => {
@@ -331,7 +328,7 @@ export const ComposerEditor = forwardRef<
         if (start === end) return;
         event.preventDefault();
         event.clipboardData.setData("text/plain", value().slice(start, end));
-        insertText("", event);
+        insertText("");
       }}
     />
   );
