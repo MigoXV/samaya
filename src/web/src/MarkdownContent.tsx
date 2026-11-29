@@ -18,6 +18,12 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
   const language = isValidElement<{ className?: string }>(children)
     ? /(?:^|\s)language-(\S+)/.exec(children.props.className || "")?.[1]
     : undefined;
+  if (
+    language === "mermaid" &&
+    isValidElement<{ children?: ReactNode }>(children)
+  ) {
+    return <MermaidDiagram source={String(children.props.children ?? "")} />;
+  }
   return (
     <div className="markdown-code-block">
       <div className="code-block-toolbar">
@@ -28,10 +34,6 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
           getText={() => pre.current?.textContent || ""}
         />
       </div>
-      {language === "mermaid" &&
-        isValidElement<{ children?: ReactNode }>(children) && (
-          <MermaidDiagram source={String(children.props.children || "")} />
-        )}
       <pre ref={pre} tabIndex={0} aria-label="代码">
         {children}
       </pre>

@@ -1272,3 +1272,25 @@
 .markdown-code-block pre code {
   overflow-wrap: normal;
 }
+.mermaid-actions,
+.mermaid-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mermaid-view-switch button {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.mermaid-view-switch button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text-primary);
+}
+.markdown .mermaid-status {
+  margin: 0;
+  padding: 8px 16px;
+}
