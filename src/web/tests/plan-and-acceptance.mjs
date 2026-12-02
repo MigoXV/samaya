@@ -14,14 +14,10 @@ try {
   await install(context, state);
   const receipts = new Map(),
     posts = [];
-  await context.route("**/api/threads/*/turns/*/items*", (route) =>
-    route.fulfill({
-      json: {
-        data: [{ item: { id: "p1", type: "plan", text: "完整计划" } }],
-        nextCursor: null,
-      },
-    }),
-  );
+  const plan = (id) => {
+    record.turn = { id, status: "completed", items: [] };
+    record.latestPlan = { turnId: id, planItemId: "p1", text: "完整计划" };
+  };
   await context.route("**/api/operations/*", (route) => {
     const id = new URL(route.request().url()).pathname.split("/").at(-1);
     return route.fulfill({
@@ -31,10 +27,15 @@ try {
   await context.route("**/api/operations", (route) => {
     const body = route.request().postDataJSON();
     posts.push(body);
+    if (body.action === "plan_execute")
+      record.latestPlan.execution = "executed";
     const receipt = {
       operationId: body.operationId,
       state: body.action === "plan_execute" ? "succeeded" : "pending",
-      result: body.action === "plan_execute" ? { threadId: "demo-5" } : null,
+      result:
+        body.action === "plan_execute"
+          ? { threadId: "demo-5", turn: { id: "started" } }
+          : null,
     };
     receipts.set(body.operationId, receipt);
     return route.fulfill({
@@ -50,6 +51,7 @@ try {
   await expect
     .poll(() => page.evaluate(() => window.__sources?.some((s) => s.ready)))
     .toBe(true);
+  plan("turn-5");
   await page.evaluate(() =>
     window.__emit(
       "message",
@@ -70,6 +72,7 @@ try {
   await expect(
     page.getByRole("button", { name: "清空上下文执行" }),
   ).toBeVisible();
+  plan("turn-6");
   await page.evaluate(() =>
     window.__emit(
       "message",
@@ -83,7 +86,7 @@ try {
       101,
     ),
   );
-  await page.getByRole("button", { name: "执行", exact: true }).click();
+  await page.getByRole("button", { name: "执行计划", exact: true }).click();
   await expect
     .poll(() => posts.some((x) => x.action === "plan_execute"))
     .toBe(true);
@@ -94,8 +97,9 @@ try {
     clearContext: false,
   });
   await expect(
-    page.getByRole("button", { name: "执行", exact: true }),
+    page.getByRole("button", { name: "执行计划", exact: true }),
   ).toHaveCount(0);
+  plan("turn-7");
   await page.evaluate(() =>
     window.__emit(
       "message",
@@ -112,7 +116,6 @@ try {
   await expect(
     page.getByRole("button", { name: "清空上下文执行" }),
   ).toBeVisible();
-  record.turn = { id: "turn-7", status: "completed", items: [] };
   const base = process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8788";
   await page.goto(base + "/?thread=demo-6");
   await page.goto(base + "/?thread=demo-5");

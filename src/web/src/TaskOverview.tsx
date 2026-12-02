@@ -35,6 +35,7 @@ export function TaskOverview({
   activityClass,
   open,
   controls,
+  actions,
   visibleIds,
   create,
   connected,
@@ -50,6 +51,7 @@ export function TaskOverview({
   activityClass: (r: Observation) => string;
   open: (id: string) => void;
   controls: ReactNode;
+  actions: ReactNode;
   visibleIds: Set<string>;
   create: (cwd: string) => void;
   searching: boolean;
@@ -152,6 +154,7 @@ export function TaskOverview({
     <section className="task-overview" aria-label="任务总览">
       <header>
         <h1>任务总览</h1>
+        <div className="overview-heading-actions">{actions}</div>
       </header>
       {controls}
       {!initialized ? (

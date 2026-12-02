@@ -10,8 +10,16 @@ const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 await page.goto(process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8765");
-const nav = (name) =>
-  page.locator(".monitor-nav").getByRole("button", { name, exact: true });
+const openSettings = () =>
+  page
+    .locator(".task-overview")
+    .getByRole("button", { name: "设置与连接" })
+    .click();
+const leaveSettings = () =>
+  page
+    .locator(".settings-heading")
+    .getByRole("button", { name: "任务总览" })
+    .click();
 const samaya = page.locator(
   '.overview-workspace[data-workspace="/demo/Samaya"]',
 );
@@ -28,8 +36,8 @@ await expect
     ),
   )
   .toBe(200);
-await nav("设置与连接").click();
-await nav("任务总览").click();
+await openSettings();
+await leaveSettings();
 await expect(samaya.locator(".overview-task")).toHaveCount(10);
 await expect(laya.locator(".workspace-tasks")).toBeHidden();
 await expect
@@ -47,23 +55,18 @@ await page
   .getByRole("group", { name: "选择状态", exact: true })
   .getByRole("button", { name: "运行中", exact: true })
   .click();
-await expect(nav("记录管理")).toHaveCount(0);
-for (const name of ["设置与连接", "待我处理", "置顶任务"]) {
-  await page
-    .locator(".monitor-nav")
-    .getByRole("button", { name: new RegExp(`^${name}`) })
-    .click();
-  await nav("任务总览").click();
-  await expect(page.locator(".scope-trigger").first()).toContainText("Samaya");
-  await expect(page.locator(".scope-trigger").nth(1)).toContainText("运行中");
-}
+await expect(page.locator(".monitor-nav")).toBeHidden();
+await openSettings();
+await leaveSettings();
+await expect(page.locator(".scope-trigger").first()).toContainText("Samaya");
+await expect(page.locator(".scope-trigger").nth(1)).toContainText("运行中");
 await broadcast();
 await expect(page.locator(".scope-trigger").nth(1)).toContainText("运行中");
 await page.reload();
 await expect(page.locator(".scope-trigger").first()).toContainText("Samaya");
 await expect(page.locator(".scope-trigger").nth(1)).toContainText("运行中");
 await samaya.locator(".overview-task").first().click();
-await nav("任务总览").click();
+await page.getByRole("button", { name: "Samaya · 任务总览" }).click();
 await expect(page.locator(".scope-trigger").nth(1)).toContainText("运行中");
 await expect(
   page.getByRole("button", { name: "查看全部任务 →", exact: true }),

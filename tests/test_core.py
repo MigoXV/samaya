@@ -216,7 +216,7 @@ def test_async_operation_http_acknowledges_before_completion(web):
         assert operations.execute.await_args.kwargs == {"wait": False}
 
 
-def test_two_screenshots_can_pass_http_operation_limit(web):
+def test_more_than_five_screenshots_can_pass_http_operation_limit(web):
     import base64
 
     image = (
@@ -229,8 +229,8 @@ def test_two_screenshots_can_pass_http_operation_limit(web):
         csrf = client.get("/api/auth").json()["csrf"]
         body = {
             "threadId": "t",
-            "text": "检查两张截图",
-            "images": [{"url": image}] * 2,
+            "text": "检查八张截图",
+            "images": [{"url": image}] * 8,
             "expectedTurnId": "turn",
         }
         for action in ("send", "steer"):
@@ -603,3 +603,31 @@ async def test_workspace_filter_is_native_before_pagination(tmp_path):
     assert native.call_args.kwargs["cwd"] == "/demo/Laya"
     assert native.call_args.kwargs["cursor"] == "before"
     store.close()
+
+
+def test_browser_title_is_an_authenticated_instance_setting(web):
+    web.token = "test-browser-title-token"
+    path = "/api/settings/browser-title"
+    with TestClient(create_app(web)) as client:
+        assert client.get(path).status_code == 401
+        login = client.post("/api/login", json={"token": web.token}).json()
+        headers = {"X-Samaya-CSRF": login["csrf"]}
+        assert client.get(path).json() == {"browserTitle": "Samaya"}
+        assert client.put(path, json={"browserTitle": "实例 A"}).status_code == 403
+        assert client.put(
+            path, headers=headers, json={"browserTitle": "  实例 A "}
+        ).json() == {"browserTitle": "实例 A"}
+        assert (
+            client.put(
+                path, headers=headers, json={"browserTitle": "x" * 81}
+            ).status_code
+            == 422
+        )
+    with TestClient(create_app(web)) as client:
+        login = client.post("/api/login", json={"token": web.token}).json()
+        assert client.get(path).json() == {"browserTitle": "实例 A"}
+        assert client.put(
+            path,
+            headers={"X-Samaya-CSRF": login["csrf"]},
+            json={"browserTitle": " "},
+        ).json() == {"browserTitle": "Samaya"}

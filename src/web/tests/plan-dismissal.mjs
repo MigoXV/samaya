@@ -8,10 +8,9 @@ try {
   state.records.find((r) => r.thread.id === "demo-6").thread.collaborationMode =
     { mode: "plan" };
   await install(context, state);
-  let reject = true,
-    release,
-    waiting = false;
+  const record = state.records.find((r) => r.thread.id === "demo-6");
   const posts = [];
+  let reject = true;
   await context.route("**/api/operations", (route) => {
     posts.push(route.request().postDataJSON());
     return route.fulfill(
@@ -27,18 +26,6 @@ try {
           },
     );
   });
-  await context.route("**/api/threads/*/turns/*/items*", async (route) => {
-    if (route.request().url().includes("/late/items")) {
-      waiting = true;
-      await new Promise((resolve) => (release = resolve));
-    }
-    await route.fulfill({
-      json: {
-        data: [{ item: { id: "plan", type: "plan", text: "计划正文" } }],
-        nextCursor: null,
-      },
-    });
-  });
   const page = await context.newPage();
   await page.goto(
     (process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8788") +
@@ -50,8 +37,22 @@ try {
   });
   await expect(editor).toBeEditable();
   let seq = 100;
-  const emit = (method, id, threadId = "demo-6") =>
-    page.evaluate(
+  const emit = (method, id, threadId = "demo-6") => {
+    if (threadId === record.thread.id) {
+      const complete = method === "turn/completed";
+      record.turn = {
+        id,
+        status: complete ? "completed" : "inProgress",
+        items: [],
+      };
+      if (complete)
+        record.latestPlan = {
+          turnId: id,
+          planItemId: id,
+          text: "计划正文 " + id,
+        };
+    }
+    return page.evaluate(
       ({ method, id, threadId, seq }) =>
         window.__emit(
           "message",
@@ -70,7 +71,8 @@ try {
         ),
       { method, id, threadId, seq: seq++ },
     );
-  const panel = page.getByRole("region", { name: "计划已完成" });
+  };
+  const panel = page.getByRole("region", { name: "执行计划" });
   await emit("turn/completed", "first");
   await expect(panel).toBeVisible();
   // Editing alone or another thread's activity must not dismiss the choices.
@@ -84,54 +86,41 @@ try {
   await page.getByRole("button", { name: "开始下一轮", exact: true }).click();
   await expect.poll(() => posts.length).toBe(2);
   await expect(panel).toHaveCount(0);
-  // A delayed plan lookup must not resurrect a dismissed previous plan.
-  await emit("turn/completed", "late");
-  await expect.poll(() => waiting).toBe(true);
   await emit("turn/started", "next");
-  const response = page.waitForResponse((r) => r.url().includes("/late/items"));
-  release();
-  await response;
-  await page.waitForTimeout(100);
-  await expect(panel).toHaveCount(0);
-  // A later completed plan is still eligible. Starting it elsewhere clears it.
-  await emit("turn/completed", "fresh");
-  await expect(panel).toBeVisible();
-  await emit("turn/started", "external");
   await expect(panel).toHaveCount(0);
   await emit("turn/completed", "stay");
-  await expect(panel).toBeVisible();
-  await page.getByRole("button", { name: "留在计划模式", exact: true }).click();
+  await panel.getByRole("button", { name: "留在计划模式" }).click();
   await expect(
-    panel.getByRole("button", { name: "执行", exact: true }),
+    panel.getByRole("button", { name: "执行计划", exact: true }),
   ).toBeEnabled();
   await expect(panel.getByRole("button", { name: "留在计划模式" })).toHaveCount(
     0,
   );
-  const record = state.records.find((r) => r.thread.id === "demo-6");
-  record.turn = { id: "stay", status: "completed", items: [] };
   await page.reload();
   await expect(
-    panel.getByRole("button", { name: "执行", exact: true }),
+    panel.getByRole("button", { name: "执行计划", exact: true }),
   ).toBeEnabled();
   await expect(panel.getByRole("button", { name: "留在计划模式" })).toHaveCount(
     0,
   );
-  await expect(panel).toHaveCSS("border-top-width", "0px");
+  await expect(panel).toHaveCSS("border-top-width", "1px");
   await page.setViewportSize({ width: 320, height: 844 });
   const box = await panel.boundingBox();
   expect(box.x + box.width).toBeLessThanOrEqual(320);
   record.turn = { id: "newer", status: "completed", items: [] };
   await page.reload();
-  await expect(editor).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(() => localStorage.getItem("samaya.saved-plan.demo-6")),
-    )
-    .toBeNull();
   await expect(panel).toHaveCount(0);
+  const anotherBrowser = await browser.newContext();
+  await install(anotherBrowser, state);
+  const reopened = await anotherBrowser.newPage();
+  await reopened.goto(page.url());
+  await expect(reopened.getByRole("region", { name: "执行计划" })).toHaveCount(
+    0,
+  );
+  await anotherBrowser.close();
   await context.close();
   console.log(
-    "Plan choices dismiss on accepted input and native start, ignore failures/other threads, reject late results, and allow later plans",
+    "Plan actions appear only for the current actionable plan across reloads and browsers",
   );
 } finally {
   await browser.close();

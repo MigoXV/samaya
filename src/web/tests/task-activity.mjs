@@ -174,8 +174,7 @@ try {
   await broadcast();
   await expect(panel).toHaveCount(0);
   await page
-    .locator(".monitor-nav-items")
-    .getByRole("button", { name: "任务总览", exact: true })
+    .getByRole("button", { name: "Samaya · 任务总览", exact: true })
     .click();
   await expect(page.locator('[data-task-id="demo-0"]').first()).not.toHaveClass(
     /task-waiting/,

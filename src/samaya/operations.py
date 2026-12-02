@@ -91,6 +91,14 @@ class Operations:
 
         async def dispatch() -> dict:
             nonlocal dispatched
+            if action == "plan_execute":
+                identity = (body["threadId"], body["turnId"], body["planItemId"])
+                state = self.store.plan_execution(identity)
+                if state == "executed":
+                    raise ValueError("此计划已经启动")
+                if state:
+                    raise ValueError("此计划的执行结果待确认，请查看操作回执")
+                self.store.track_plan_execution(identity, key)
             dispatched = True
             logger.info(
                 "operation dispatch action=%s id=%s thread=%s",

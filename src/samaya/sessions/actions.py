@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from openai_codex.errors import CodexError
+from openai_codex.errors import CodexError, JsonRpcError
 
 from samaya.codex.connection import Connection
 from samaya.composer.models import draft_settings, validate_selection
@@ -103,21 +103,6 @@ class SessionActions:
                 target = created["thread"]["id"]
                 self.store.watch(target)
                 self.queries.created(created)
-            else:
-                await self.connection.rpc(
-                    "thread/settings/update",
-                    {
-                        "threadId": tid,
-                        "collaborationMode": {
-                            "mode": "default",
-                            "settings": {
-                                "model": settings.get("model") or thread.get("model"),
-                                "reasoning_effort": settings.get("reasoningEffort"),
-                                "developer_instructions": None,
-                            },
-                        },
-                    },
-                )
             text = (
                 "请执行以下已确认的计划：\n\n" + plan["text"]
                 if b["clearContext"]
@@ -127,9 +112,52 @@ class SessionActions:
                 inputs = await self.catalog.inputs(
                     target, text, [], thread["cwd"], [], []
                 )
-                result = await self.connection.rpc(
-                    "turn/start", {"threadId": target, "input": inputs}
-                )
+                if target == tid:
+                    mode_settings = {
+                        "model": settings.get("model") or thread.get("model"),
+                        "reasoning_effort": settings.get("reasoningEffort"),
+                        "developer_instructions": None,
+                    }
+                    await self.connection.rpc(
+                        "thread/settings/update",
+                        {
+                            "threadId": tid,
+                            "collaborationMode": {
+                                "mode": "default",
+                                "settings": mode_settings,
+                            },
+                        },
+                    )
+                try:
+                    result = await self.connection.rpc(
+                        "turn/start", {"threadId": target, "input": inputs}
+                    )
+                except JsonRpcError:
+                    if target == tid:
+                        try:
+                            current = await self.queries.idle(tid)
+                            last = (current.get("turns") or [{}])[-1]
+                            if last.get("id") == b["turnId"]:
+                                await self.connection.rpc(
+                                    "thread/settings/update",
+                                    {
+                                        "threadId": tid,
+                                        "collaborationMode": {
+                                            "mode": "plan",
+                                            "settings": mode_settings,
+                                        },
+                                    },
+                                )
+                        except (
+                            CodexError,
+                            ValueError,
+                            ConnectionError,
+                            asyncio.TimeoutError,
+                        ):
+                            logger.warning(
+                                "Could not restore plan mode after a rejected turn"
+                            )
+                    raise
             except Exception:
                 if target != tid:
                     return {

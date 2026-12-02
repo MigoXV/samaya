@@ -6,6 +6,7 @@ const out = "../../.samaya/overview-scope-v7";
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const context = await browser.newContext({
+  ignoreHTTPSErrors: true,
   viewport: { width: 1440, height: 960 },
 });
 const state = fixture(40);
@@ -30,18 +31,9 @@ await broadcast();
 expect(
   await projects.evaluateAll((nodes) => nodes.map((n) => n.title)),
 ).toEqual(originalOrder);
-expect(
-  await projects.first().evaluate((n) => n.getBoundingClientRect().height),
-).toBeGreaterThanOrEqual(28);
-await expect(
-  page.locator(
-    ".monitor-nav svg.lucide:not(.workspace-disclosure):not(.lucide-ellipsis)",
-  ),
-).toHaveCount(6);
-const globalCount = await page
-  .locator(".monitor-nav-items")
-  .getByRole("button", { name: /待我处理/ })
-  .innerText();
+await expect(page.locator(".monitor-nav")).toBeHidden();
+await expect(page.getByRole("button", { name: "设置与连接" })).toBeVisible();
+await expect(page.locator(".monitor-nav-items")).toHaveCount(0);
 await page.locator(".scope-trigger").first().click();
 await expect(
   page.getByRole("textbox", { name: "搜索项目", exact: true }),
@@ -56,18 +48,13 @@ await page
 await expect(page.locator(".scope-trigger").first()).toContainText(
   "project-28",
 );
-expect(
-  await page
-    .locator(".monitor-nav-items")
-    .getByRole("button", { name: /待我处理/ })
-    .innerText(),
-).toBe(globalCount);
 await expect(page.locator(".nav-workspaces [aria-current=page]")).toHaveCount(
   0,
 );
+await page.getByRole("button", { name: "设置与连接", exact: true }).click();
 await page
-  .locator(".monitor-nav-items")
-  .getByRole("button", { name: "任务总览", exact: true })
+  .locator(".settings-heading")
+  .getByRole("button", { name: "任务总览" })
   .click();
 await expect(page.locator(".scope-trigger").first()).toContainText(
   "project-28",
@@ -105,9 +92,10 @@ await page
   .click();
 await expect(page.locator(".scope-trigger").nth(1)).toContainText("待我处理");
 
+await page.getByRole("button", { name: "设置与连接", exact: true }).click();
 await page
-  .locator(".monitor-nav-items")
-  .getByRole("button", { name: "任务总览", exact: true })
+  .locator(".settings-heading")
+  .getByRole("button", { name: "任务总览" })
   .click();
 await expect(page.locator(".scope-trigger").first()).toContainText("Samaya");
 await expect(page.locator(".scope-trigger").nth(1)).toContainText("待我处理");
@@ -178,11 +166,7 @@ expect(
     .locator(".monitor-nav-items button, .nav-bottom button")
     .allTextContents(),
 ).toEqual(sidebarNavigation);
-await expect(
-  page.locator(
-    ".monitor-nav svg.lucide:not(.workspace-disclosure):not(.lucide-ellipsis)",
-  ),
-).toHaveCount(6);
+await expect(page.locator(".monitor-nav-items")).toHaveCount(0);
 await expect(page.locator(".task-navigation")).toHaveCount(0);
 for (const height of await projects.evaluateAll((nodes) =>
   nodes.map((n) => n.getBoundingClientRect().height),
@@ -212,32 +196,29 @@ for (const width of [1440, 768, 390, 320]) {
   geometry.push({ width, ...box });
   await page.screenshot({ path: `${out}/message-${width}.png` });
 }
-await page.setViewportSize({ width: 1440, height: 960 });
-await page
-  .locator(".monitor-nav-items")
-  .getByRole("button", { name: "任务总览", exact: true })
-  .click();
 for (const width of [1024, 390, 320]) {
   await page.setViewportSize({ width, height: 960 });
-  const toggle = page.getByRole("button", { name: "导航", exact: true });
+  const toggle = page
+    .locator(".task-heading")
+    .getByRole("button", { name: "工作区", exact: true });
   await toggle.click();
   const sidebar = page.getByRole("dialog", { name: "工作台侧栏", exact: true });
   await expect(sidebar).toBeVisible();
-  expect(
-    await sidebar
-      .locator(".monitor-nav-items button, .nav-bottom button")
-      .allTextContents(),
-  ).toEqual(sidebarNavigation);
+  expect(await sidebar.locator(".nav-bottom button").allTextContents()).toEqual(
+    sidebarNavigation,
+  );
   await page.screenshot({ path: `${out}/shared-sidebar-${width}.png` });
-  await page.keyboard.press("Escape");
+  await sidebar.getByRole("button", { name: "关闭工作区" }).click();
   await expect(toggle).toBeFocused();
-  await toggle.click();
-  await sidebar
-    .getByRole("button", { name: "搜索任务与项目", exact: true })
-    .click();
-  await expect(page.getByLabel("统一搜索", { exact: true })).toBeFocused();
-  await expect(sidebar).toHaveCount(0);
-  await page.keyboard.press("Escape");
+}
+await page.setViewportSize({ width: 1440, height: 960 });
+await page
+  .getByRole("button", { name: "Samaya · 任务总览", exact: true })
+  .click();
+for (const width of [1440, 1024, 390, 320]) {
+  await page.setViewportSize({ width, height: 960 });
+  await expect(page.locator(".monitor-nav")).toBeHidden();
+  await expect(page.getByRole("button", { name: "设置与连接" })).toBeVisible();
 }
 expect(calls).toHaveLength(0);
 expect(errors).toEqual([]);

@@ -138,8 +138,13 @@ export function useMonitor() {
         Number(e.lastEventId) > notificationFloor
       )
         confirmPlanMode(event.params.threadId, event.params.mode, true);
-      if (event.method === "samaya/operation" && event.params)
+      if (event.method === "samaya/operation" && event.params) {
         acceptOperationReceipt(event.params);
+        if (event.params.action === "plan_execute" && Number(e.lastEventId) > notificationFloor)
+          window.dispatchEvent(
+            new CustomEvent("samaya:plan-execution", { detail: event.params }),
+          );
+      }
       if (
         event.method === "turn/started" &&
         Number(e.lastEventId) > notificationFloor

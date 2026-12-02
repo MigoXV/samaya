@@ -17,7 +17,7 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const url = process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8788";
-  await page.goto(url);
+  await page.goto(new URL("/?thread=demo-8", url).href);
   const nav = page.locator(".nav-workspaces");
   const order = () =>
     nav
@@ -27,9 +27,7 @@ try {
   const before = await order();
   const old = "/demo/MeetNote";
   const group = nav.locator(`[data-sidebar-workspace="${old}"]`);
-  await group.locator(".nav-workspace-heading > button").first().click();
-  await group.locator('[data-conversation-id="demo-8"]').click();
-  const draft = page.locator("textarea").first();
+  const draft = page.locator(".composer-editor");
   await draft.fill("保留这条未发送的草稿");
   expect(await order()).toEqual(before);
   const route = page.url();
@@ -37,7 +35,7 @@ try {
   await page.getByRole("menuitem", { name: "暂时隐藏" }).click();
   await expect(group).toHaveCount(0);
   expect(page.url()).toBe(route);
-  await expect(draft).toHaveValue("保留这条未发送的草稿");
+  await expect(draft).toHaveText("保留这条未发送的草稿");
   await page.reload();
   await expect(group).toHaveCount(0);
   await expect(nav.getByRole("button", { name: "已隐藏 1" })).toBeVisible();
@@ -49,7 +47,7 @@ try {
   await broadcast();
   await expect(group).toHaveCount(0);
   const second = await context.newPage();
-  await second.goto(url);
+  await second.goto(new URL("/?thread=demo-6", url).href);
   await expect(second.locator(`[data-sidebar-workspace="${old}"]`)).toHaveCount(
     0,
   );
@@ -63,7 +61,9 @@ try {
     1,
   );
   expect((await order())[0]).toBe(before[0]);
-  await page.getByRole("button", { name: "任务总览", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Samaya · 任务总览", exact: true })
+    .click();
   const overview = page.locator(
     '.overview-workspace[data-workspace="/demo/Laya"]',
   );
@@ -73,12 +73,15 @@ try {
   await expect(
     nav.locator('[data-sidebar-workspace="/demo/Laya"]'),
   ).toHaveCount(0);
-  await nav.getByRole("button", { name: "已隐藏 1" }).click();
-  await nav.getByRole("button", { name: "恢复 Laya", exact: true }).click();
+  const overviewContent = page.locator(".task-overview");
+  await overviewContent.getByRole("button", { name: "已隐藏 1" }).click();
+  await overviewContent
+    .getByRole("button", { name: "恢复 Laya", exact: true })
+    .click();
   await expect(overview).toHaveCount(1);
   expect((await order())[0]).toBe(before[0]);
   // Hidden workspaces remain searchable; viewing a result restores without reordering.
-  await nav.getByRole("button", { name: "Laya 工作区菜单" }).click();
+  await overview.locator("header").click({ button: "right" });
   await page.getByRole("menuitem", { name: "暂时隐藏" }).click();
   await page
     .getByRole("searchbox", { name: "搜索工作区", exact: true })
@@ -92,11 +95,16 @@ try {
     nav.locator('[data-sidebar-workspace="/demo/Laya"]'),
   ).toHaveCount(1);
   expect((await order())[0]).toBe(before[0]);
-  await page.getByRole("button", { name: "任务总览", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Samaya · 任务总览", exact: true })
+    .click();
   await page
     .getByRole("searchbox", { name: "搜索工作区", exact: true })
     .fill("");
-  await nav.getByRole("button", { name: "Samaya 工作区菜单" }).click();
+  const samaya = page.locator(
+    '.overview-workspace[data-workspace="/demo/Samaya"]',
+  );
+  await samaya.locator("header").click({ button: "right" });
   await page.getByRole("menuitem", { name: "暂时隐藏" }).click();
   const child = state.records.find((r) => r.thread.id === "child-0");
   child.thread.cwd = "/other/child";
@@ -107,6 +115,7 @@ try {
   await expect(
     nav.locator('[data-sidebar-workspace="/demo/Samaya"]'),
   ).toHaveCount(1);
+  await samaya.locator(".overview-task").first().click();
   await nav.getByRole("button", { name: "Samaya 工作区菜单" }).click();
   mkdirSync("../../.samaya/workspace-hide", { recursive: true });
   await page.screenshot({ path: "../../.samaya/workspace-hide/menu.png" });

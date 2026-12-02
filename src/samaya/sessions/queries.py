@@ -167,7 +167,14 @@ class SessionQueries:
         data["data"] = [normalize({**t, "archived": archived}) for t in data["data"]]
         return data
 
-    async def turns(self, tid: str, cursor: str | None = None, limit: int = 20) -> dict:
+    async def turns(
+        self,
+        tid: str,
+        cursor: str | None = None,
+        limit: int = 20,
+        *,
+        items_view: str = "summary",
+    ) -> dict:
         summary = (await self.read(tid, include_turns=False))["thread"]
         if self.is_fresh(summary):
             return {"data": [], "nextCursor": None, "historyAvailable": True}
@@ -188,7 +195,7 @@ class SessionQueries:
                         "cursor": cursor,
                         "limit": limit,
                         "sortDirection": "desc",
-                        "itemsView": "summary",
+                        "itemsView": items_view,
                     },
                 )
             except JsonRpcError as exc:
@@ -217,6 +224,30 @@ class SessionQueries:
             else None,
             "historyAvailable": True,
         }
+
+    async def latest_plan(self, tid: str) -> dict:
+        page = await self.turns(tid, limit=1, items_view="full")
+        if page.get("historyAvailable") is False:
+            raise ValueError(HISTORY_UNAVAILABLE)
+        turn = next(iter(page["data"]), None)
+        turn_id = turn["id"] if turn else None
+        plan = None
+        if turn and turn["status"] == "completed":
+            item = next(
+                (
+                    item
+                    for item in reversed(turn.get("items") or [])
+                    if item["type"] == "plan" and (item.get("text") or "").strip()
+                ),
+                None,
+            )
+            if item:
+                plan = {
+                    "turnId": turn_id,
+                    "planItemId": item["id"],
+                    "execution": self.store.plan_execution((tid, turn_id, item["id"])),
+                }
+        return {"latestTurnId": turn_id, "plan": plan}
 
     async def require_history(self, tid: str) -> None:
         thread = (await self.read(tid))["thread"]

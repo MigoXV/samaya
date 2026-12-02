@@ -26,9 +26,23 @@ class Operation(BaseModel):
     body: dict
 
 
+class BrowserTitle(BaseModel):
+    browserTitle: str = Field(max_length=80)
+
+
 def register_routes(application: FastAPI, config: Settings) -> None:
     def service() -> Runtime:
         return application.state.runtime
+
+    @application.get("/api/settings/browser-title", response_model=BrowserTitle)
+    async def get_browser_title():
+        return BrowserTitle(browserTitle=application.state.store.browser_title())
+
+    @application.put("/api/settings/browser-title", response_model=BrowserTitle)
+    async def set_browser_title(body: BrowserTitle):
+        title = body.browserTitle.strip() or "Samaya"
+        application.state.store.set_browser_title(title)
+        return BrowserTitle(browserTitle=title)
 
     @application.api_route("/api/threads/{tid}/files/download", methods=["GET", "HEAD"])
     async def download(tid: str, path: str = Query(min_length=1, max_length=8192)):
@@ -152,6 +166,10 @@ def register_routes(application: FastAPI, config: Settings) -> None:
         # FastAPI conversion of every record on the event-loop thread.
         return JSONResponse(service().monitor.snapshot())
 
+    @application.get("/api/threads/{tid}/latest-plan")
+    async def latest_plan(tid: str):
+        return await service().sessions.latest_plan(tid)
+
     @application.get("/api/threads/{tid}/turns")
     async def turns(
         tid: str, cursor: str | None = None, limit: int = Query(20, ge=1, le=100)
@@ -207,10 +225,19 @@ def register_routes(application: FastAPI, config: Settings) -> None:
             envelope = {
                 key: value for key, value in body.body.items() if key != "images"
             }
-            # Base64 expands binary image data by 4/3, plus bounded JSON/URL overhead.
-            image_limit = 4 * ((MAX_TOTAL_IMAGE_BYTES + 2) // 3) + 5 * 128
-            if len(json.dumps(body.body["images"])) > image_limit:
-                raise HTTPException(413, "图片消息过大，图片总大小不能超过 10 MB")
+            images = body.body["images"]
+            if not isinstance(images, list):
+                raise HTTPException(422, "无效的图片列表")
+            total = 0
+            for image in images:
+                if not isinstance(image, dict) or not isinstance(image.get("url"), str):
+                    raise HTTPException(422, "无效的图片地址")
+                url = image["url"]
+                separator = url.find(",", 0, 64)
+                padding = 2 if url.endswith("==") else int(url.endswith("="))
+                total += max(0, (len(url) - separator - 1) * 3 // 4 - padding)
+                if total > MAX_TOTAL_IMAGE_BYTES:
+                    raise HTTPException(413, "图片消息过大，图片总大小不能超过 10 MB")
         if len(json.dumps(envelope)) > 200000:
             raise HTTPException(413, "请求过大")
         if "respond-async" in request.headers.get("prefer", ""):

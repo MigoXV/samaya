@@ -85,23 +85,11 @@ for (const theme of ["vallum", "abyssus"]) {
   await input.fill("草稿保留，不提交");
   for (const width of [1440, 1366]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const mode of ["work", "focus"]) {
-      if (mode === "focus")
-        await page
-          .locator(".monitor-nav")
-          .getByRole("button", { name: "收起任务侧栏", exact: true })
-          .click();
-      const box = await page.locator(".detail-scroll").boundingBox();
-      layouts.push({ theme, width, mode, readingHeight: box.height });
-      expect(box.height).toBeGreaterThanOrEqual(580);
-      await expect(page.locator(".monitor-toolbar")).toBeHidden();
-      if (mode === "focus") {
-        await expect(page.locator(".monitor-nav")).toBeHidden();
-        await page
-          .getByRole("button", { name: "展开任务侧栏", exact: true })
-          .click();
-      }
-    }
+    const box = await page.locator(".detail-scroll").boundingBox();
+    layouts.push({ theme, width, mode: "work", readingHeight: box.height });
+    expect(box.height).toBeGreaterThanOrEqual(580);
+    await expect(page.locator(".monitor-toolbar")).toBeHidden();
+    await expect(page.locator(".monitor-nav")).toBeVisible();
   }
   await page.locator(".detail-scroll").evaluate((el) => {
     el.scrollTop = 600;
@@ -111,10 +99,6 @@ for (const theme of ["vallum", "abyssus"]) {
     .locator(".detail-scroll")
     .evaluate((el) => el.scrollTop);
   const sources = await page.evaluate(() => window.__sources.length);
-  await page
-    .locator(".monitor-nav")
-    .getByRole("button", { name: "收起任务侧栏", exact: true })
-    .click();
   await expect(page.locator(".detail-scroll")).toHaveAttribute(
     "data-probe",
     "same-reader",
@@ -126,7 +110,6 @@ for (const theme of ["vallum", "abyssus"]) {
         scroll,
     ),
   ).toBeLessThan(2);
-  await page.getByRole("button", { name: "展开任务侧栏", exact: true }).click();
   const returnScroll = await page
     .locator(".detail-scroll")
     .evaluate((el) => el.scrollTop);
@@ -149,10 +132,7 @@ for (const theme of ["vallum", "abyssus"]) {
     .toBe(resultScroll);
   await page.getByRole("button", { name: "对话", exact: true }).click();
   for (const id of [6, 0]) {
-    await page
-      .locator(".monitor-nav")
-      .getByRole("button", { name: "搜索任务与项目", exact: true })
-      .click();
+    await page.keyboard.press("Control+k");
     await page
       .getByLabel("统一搜索", { exact: true })
       .fill(state.records[id].thread.name);
@@ -168,12 +148,6 @@ for (const theme of ["vallum", "abyssus"]) {
     .toBeLessThan(2);
   await page.locator(".detail-scroll").evaluate((el) => (el.scrollTop = 0));
   await page.screenshot({ path: `${out}/work-${theme}.png` });
-  await page
-    .locator(".monitor-nav")
-    .getByRole("button", { name: "收起任务侧栏", exact: true })
-    .click();
-  await page.screenshot({ path: `${out}/focus-${theme}.png` });
-  await page.getByRole("button", { name: "展开任务侧栏", exact: true }).click();
   const axe = await new AxeBuilder({ page }).analyze();
   expect(
     axe.violations.map((v) => ({
@@ -195,7 +169,7 @@ for (const theme of ["vallum", "abyssus"]) {
       await page.locator(".task-sidebar-toggle").click();
       await expect(page.locator(".monitor-nav")).toBeVisible();
       await page.keyboard.press("Escape");
-      await expect(page.locator(".monitor-nav")).toBeHidden();
+      await expect(page.locator(".monitor-nav")).toBeVisible();
       await expect(page.locator(".task-sidebar-toggle")).toBeFocused();
     }
     expect(

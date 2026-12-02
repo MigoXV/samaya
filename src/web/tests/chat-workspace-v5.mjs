@@ -187,11 +187,7 @@ const dimensions = await page
   .evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height));
 expect(dimensions.length).toBeGreaterThan(0);
 for (const height of dimensions) expect(height).toBeGreaterThanOrEqual(28);
-await page
-  .locator(".monitor-nav")
-  .getByRole("button", { name: "收起任务侧栏", exact: true })
-  .click();
-await expect(page.locator(".monitor-nav")).toBeHidden();
+await expect(page.locator(".monitor-nav")).toBeVisible();
 await expect(page.locator(".global-pending")).toBeVisible();
 await input.fill("$");
 await page.screenshot({ path: out + "/desktop-skills.png", fullPage: true });

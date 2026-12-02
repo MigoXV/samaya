@@ -174,9 +174,10 @@ try {
     exact: true,
   });
   const sentImage = (turn, id, index) =>
-    turn
-      .locator(`[data-item-id="${id}"]`)
-      .getByRole("button", { name: `放大查看已发送图片 ${index}`, exact: true });
+    turn.locator(`[data-item-id="${id}"]`).getByRole("button", {
+      name: `放大查看已发送图片 ${index}`,
+      exact: true,
+    });
   const single = sentImage(historicalTurn, "image-message", 1);
   await single.scrollIntoViewIfNeeded();
   const position = await reader.evaluate((el) => el.scrollTop);
@@ -198,7 +199,10 @@ try {
   const second = sentImage(historicalTurn, "images-only-message", 2);
   await second.focus();
   await page.keyboard.press("Enter");
-  await expect(sentPreview.getByRole("img")).toHaveAttribute("src", secondImage);
+  await expect(sentPreview.getByRole("img")).toHaveAttribute(
+    "src",
+    secondImage,
+  );
   await sentPreview.getByRole("button", { name: "关闭对话框" }).click();
   await expect(sentPreview).toHaveCount(0);
   await expect(second).toBeFocused();
@@ -287,9 +291,16 @@ try {
   fail = false;
   await primary.click();
   await expect
-    .poll(() => calls.filter((call) => call.action === "send" && call.body.threadId === "demo-5").length)
+    .poll(
+      () =>
+        calls.filter(
+          (call) => call.action === "send" && call.body.threadId === "demo-5",
+        ).length,
+    )
     .toBe(1);
-  const steered = calls.find((call) => call.action === "send" && call.body.threadId === "demo-5");
+  const steered = calls.find(
+    (call) => call.action === "send" && call.body.threadId === "demo-5",
+  );
   expect(steered.body.expectedTurnId).toBe("turn-5");
   expect(steered.body.text).toBe("检查截图");
   expect(steered.body.images[0].url).toMatch(/^data:image\/png;base64,/);
@@ -430,15 +441,10 @@ try {
     page.getByRole("alert").filter({ hasText: "5 MB" }),
   ).toBeVisible();
   await expect(thumbnails).toHaveCount(0);
-  for (let index = 0; index < 5; index++) {
+  for (let index = 0; index < 6; index++) {
     await pasteImage();
     await expect(thumbnails).toHaveCount(index + 1);
   }
-  await pasteImage();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "最多添加 5 张" }),
-  ).toBeVisible();
-  await expect(thumbnails).toHaveCount(5);
   const narrowImage = sentImage(newTurn, "image-message", 1);
   for (const theme of ["vallum", "abyssus"]) {
     await page.mouse.move(0, 0);
@@ -494,10 +500,18 @@ try {
     });
   }
   await page.setViewportSize({ width: 1440, height: 960 });
-  for (let index = 5; index > 0; index--)
-    await page
-      .getByRole("button", { name: `移除图片 ${index}`, exact: true })
-      .click();
+  await primary.click();
+  await expect
+    .poll(
+      () =>
+        calls
+          .filter(
+            (call) => call.action === "send" && call.body.threadId === "demo-5",
+          )
+          .at(-1)?.body.images.length,
+    )
+    .toBe(6);
+  await expect(thumbnails).toHaveCount(0);
 
   await returnToOverview(page);
   await page.locator('[data-task-id="demo-6"].overview-task').click();
@@ -505,9 +519,16 @@ try {
   await expect(thumbnails).toHaveCount(1);
   await input.press("Enter");
   await expect
-    .poll(() => calls.filter((call) => call.action === "send" && call.body.threadId === "demo-6").length)
+    .poll(
+      () =>
+        calls.filter(
+          (call) => call.action === "send" && call.body.threadId === "demo-6",
+        ).length,
+    )
     .toBe(1);
-  const sent = calls.find((call) => call.action === "send" && call.body.threadId === "demo-6");
+  const sent = calls.find(
+    (call) => call.action === "send" && call.body.threadId === "demo-6",
+  );
   expect(sent.body.text).toBe("");
   expect(sent.body.images).toHaveLength(1);
   await expect(thumbnails).toHaveCount(0);
@@ -530,7 +551,13 @@ try {
     .poll(() => calls.filter((call) => call.action === "create").length)
     .toBe(1);
   await expect
-    .poll(() => calls.filter((call) => call.action === "send" && call.body.threadId === "demo-created").length)
+    .poll(
+      () =>
+        calls.filter(
+          (call) =>
+            call.action === "send" && call.body.threadId === "demo-created",
+        ).length,
+    )
     .toBe(1);
   expect(
     calls.filter((call) => call.action === "send").at(-1).body.images,
