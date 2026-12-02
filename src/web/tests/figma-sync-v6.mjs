@@ -59,8 +59,7 @@ await expect(
     .getByRole("button", { name: "确认 →", exact: true }),
 ).toBeVisible();
 await page
-  .locator(".monitor-nav-items")
-  .getByRole("button", { name: "任务总览", exact: true })
+  .getByRole("button", { name: "Samaya · 任务总览", exact: true })
   .click();
 state.records[30].thread.updatedAt = Date.now() / 1000 + 100;
 state.records[30].terminals = [{ processId: "outside", command: "background" }];

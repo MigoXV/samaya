@@ -292,7 +292,10 @@ export async function install(context, state) {
       };
     else if (p === "/api/collaboration-modes")
       body = { data: [{ mode: "default" }, { mode: "plan" }] };
-    else if (p.endsWith("/mode-settings")) {
+    else if (p.endsWith("/latest-plan")) {
+      const record = state.records.find((r) => r.thread.id === p.split("/")[3]);
+      body = { latestTurnId: record?.turn?.id || null, plan: record?.latestPlan || null };
+    } else if (p.endsWith("/mode-settings")) {
       const record = state.records.find((r) => r.thread.id === p.split("/")[3]);
       body = {
         current: record?.thread.collaborationMode?.mode || "default",
@@ -452,11 +455,12 @@ export async function install(context, state) {
 export async function returnToOverview(page) {
   const dialog = page.getByRole("dialog");
   if (await dialog.isVisible()) await page.keyboard.press("Escape");
-  const overview = page.getByRole("button", { name: "任务总览", exact: true });
+  const overview = page.getByRole("button", {
+    name: "Samaya · 任务总览",
+    exact: true,
+  });
   if (!(await overview.isVisible()))
-    await page
-      .getByRole("button", { name: /^(导航|展开任务侧栏)$/ })
-      .click();
+    await page.getByRole("button", { name: /^工作区$/ }).click();
   await overview.click();
 }
 
@@ -477,19 +481,8 @@ export async function openPinnedTasks(page) {
       ),
     );
   });
-  await page.reload();
-  const button = page
-    .locator(".monitor-nav")
-    .getByRole("button", { name: "置顶任务", exact: true });
-  if (!(await button.isVisible()))
-    await page
-      .getByRole("button", { name: /^(导航|展开任务侧栏)$/ })
-      .click();
-  await button.click();
+  await page.goto(new URL("/pinned", page.url()).href);
 }
 export async function returnToPinnedTasks(page) {
-  await returnToOverview(page);
-  const button = page.locator(".monitor-nav").getByRole("button", { name: "置顶任务", exact: true });
-  if (!(await button.isVisible())) await page.getByRole("button", { name: /^(导航|展开任务侧栏)$/ }).click();
-  await button.click();
+  await page.goto(new URL("/pinned", page.url()).href);
 }

@@ -14,18 +14,17 @@ try {
     fail = false,
     uncertain = false;
   const calls = [];
-  await context.route("**/api/threads/*/turns/*/items*", async (route) => {
+  await context.route("**/api/threads/demo-6/latest-plan", async (route) => {
+    const snapshot = {
+      latestTurnId: thread.turn?.id || null,
+      plan: thread.latestPlan || null,
+    };
     if (hold) {
+      hold = false;
       held = true;
       await new Promise((r) => (release = r));
-      hold = false;
     }
-    await route.fulfill({
-      json: {
-        data: [{ item: { id: "plan", type: "plan", text: "新的修复计划" } }],
-        nextCursor: null,
-      },
-    });
+    await route.fulfill({ json: snapshot });
   });
   await context.route("**/api/operations", async (route) => {
     const op = route.request().postDataJSON();
@@ -53,11 +52,17 @@ try {
       "/?thread=demo-6",
   );
   const button = page.getByRole("button", { name: /切换计划模式/ });
-  const panel = page.getByRole("region", { name: "计划已完成" });
+  const panel = page.getByRole("region", { name: "执行计划" });
   await expect(button).toBeEnabled();
   let seq = 100;
-  const complete = async (id) =>
-    page.evaluate(
+  const complete = async (id) => {
+    thread.turn = { id, status: "completed", items: [] };
+    thread.latestPlan = {
+      turnId: id,
+      planItemId: "plan",
+      text: "新的修复计划 " + id,
+    };
+    return page.evaluate(
       ({ id, seq }) =>
         window.__emit(
           "message",
@@ -69,6 +74,7 @@ try {
         ),
       { id, seq: seq++ },
     );
+  };
   await complete("one");
   await expect(panel).toBeVisible();
   await button.click();
@@ -78,10 +84,10 @@ try {
   await button.click();
   await expect(button).toHaveText("计划");
   await expect(button).toBeEnabled();
-  await expect(panel).toHaveCount(0);
+  await expect(panel).toBeVisible();
   await complete("two");
   await expect(panel).toBeVisible();
-  // In-flight plan response cannot resurrect an old choice after leaving and returning.
+  // The in-flight read must not enable execution while the mode is changing.
   hold = true;
   await complete("late");
   await expect.poll(() => held).toBe(true);
@@ -93,7 +99,7 @@ try {
   await expect(button).toBeEnabled();
   release();
   await page.waitForTimeout(100);
-  await expect(panel).toHaveCount(0);
+  await expect(panel).toBeVisible();
   // Failed save and acknowledged-but-unconfirmed save both recover without another POST.
   fail = true;
   await button.click();
@@ -130,10 +136,10 @@ try {
   await button.click();
   await expect(button).toHaveText("计划");
   await expect(button).toBeEnabled();
-  await expect(panel).toHaveCount(0);
+  await expect(panel).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    "mode lifecycle: toggle, dismissal, stale reads, save failures, pending confirmation and external updates passed",
+    "Mode lifecycle, contextual plan actions and external updates passed",
   );
 } finally {
   await browser.close();

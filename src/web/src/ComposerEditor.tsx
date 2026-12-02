@@ -182,6 +182,14 @@ export const ComposerEditor = forwardRef<
       decorate(text);
     }
     latest.current.onValueChange(text, start);
+    const editor = root.current;
+    if (
+      editor &&
+      document.activeElement === editor &&
+      start === text.length &&
+      end === start
+    )
+      editor.scrollTop = editor.scrollHeight;
   }
   function undo(event: SyntheticEvent, redo = false) {
     event.preventDefault();
@@ -238,6 +246,7 @@ export const ComposerEditor = forwardRef<
       aria-controls={props["aria-controls"]}
       aria-activedescendant={props["aria-activedescendant"]}
       aria-disabled={props.disabled || undefined}
+      enterKeyHint={props.enterKeyHint}
       data-placeholder={props.placeholder}
       className="composer-editor"
       contentEditable={!props.disabled}

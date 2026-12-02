@@ -1,19 +1,18 @@
-import {
-  acceptPlanModeRead,
-  getPlanMode,
-  subscribePlanMode,
-  useSharedPlanMode,
-} from "./plan-mode-state";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
-import type { Item, Receipt } from "./types";
-
+import { useEffect, useState } from "react";
+import { api, type PendingOperation } from "./api";
+import { useSharedPlanMode } from "./plan-mode-state";
 import { readSavedPlan, writeSavedPlan, type SavedPlan } from "./saved-plan";
+import type { Receipt } from "./types";
 
+type Plan = SavedPlan & {
+  execution?: "executed" | "pending" | "uncertain" | null;
+};
+type PlanHistory = { latestTurnId: string | null; plan: Plan | null };
 type ModeSettings = { current: string; expectedTurnId: string | null };
-type PlanPage = { data: { item: Item }[]; nextCursor?: string | null };
+
 export function PlanActions({
   tid,
+  turnId,
   editable,
   connected,
   uncertain,
@@ -22,6 +21,7 @@ export function PlanActions({
   open,
 }: {
   tid: string;
+  turnId?: string;
   editable: boolean;
   connected: boolean;
   uncertain: boolean;
@@ -32,195 +32,183 @@ export function PlanActions({
   ) => Promise<Receipt | null>;
   open: (id: string) => void;
 }) {
-  const modeState = useSharedPlanMode(tid);
-  const [candidate, setCandidate] = useState(() => readSavedPlan(tid));
-  const [verified, setVerified] = useState(false);
+  const mode = useSharedPlanMode(tid);
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [verified, setVerified] = useState<
+    (ModeSettings & { version: number }) | null
+  >(null);
+  const [checking, setChecking] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+  const [inputAccepted, setInputAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const seen = useRef(new Set<string>());
-  const revision = useRef(0);
-  const dismiss = useCallback(() => {
-    revision.current++;
-    writeSavedPlan(tid, null);
-    setCandidate(null);
-    setVerified(false);
-    setError("");
-  }, [tid]);
+
   useEffect(() => {
-    let alive = true;
-    const controller = new AbortController();
-    const confirm = (turnId: string, saved?: SavedPlan) => {
-      const request = ++revision.current;
-      const modeVersion = getPlanMode(tid).version;
-      void (async () => {
-        try {
-          const base = `/threads/${encodeURIComponent(tid)}`;
-          const signal = controller.signal;
-          const itemPath = `${base}/turns/${encodeURIComponent(turnId)}/items`;
-          const [mode, first] = await Promise.all([
-            api<ModeSettings>(`${base}/mode-settings`, { signal }),
-            api<PlanPage>(`${itemPath}?limit=100`, { signal }),
-          ]);
-          let page = first;
-          let plan: Item | undefined;
-          const cursors = new Set<string>();
-          while (
-            alive &&
-            request === revision.current &&
-            mode.current === "plan" &&
-            (!saved || mode.expectedTurnId === turnId)
-          ) {
-            plan = page.data
-              .map((row) => row.item)
-              .find(
-                (item) =>
-                  item.type === "plan" &&
-                  item.text?.trim() &&
-                  (!saved || item.id === saved.planItemId),
-              );
-            const cursor = page.nextCursor;
-            if (plan || !cursor || cursors.has(cursor)) break;
-            cursors.add(cursor);
-            page = await api<PlanPage>(
-              `${itemPath}?limit=100&cursor=${encodeURIComponent(cursor)}`,
-              { signal },
-            );
-          }
-          if (
-            !alive ||
-            request !== revision.current ||
-            !acceptPlanModeRead(tid, mode.current, modeVersion)
-          )
-            return;
-          if (
-            mode.current !== "plan" ||
-            !plan ||
-            (saved && mode.expectedTurnId !== turnId)
-          ) {
-            dismiss();
-            return;
-          }
-          const next = {
-            turnId,
-            planItemId: plan.id,
-            deferred: saved?.deferred,
+    const request = new AbortController();
+    let currentRequest: AbortController | undefined;
+    const verify = () => {
+      currentRequest?.abort();
+      setChecking(true);
+      if (!connected) return;
+      const attempt = new AbortController();
+      currentRequest = attempt;
+      const version = mode.version;
+      const path = `/threads/${encodeURIComponent(tid)}`;
+      const signal = attempt.signal;
+      const history = api<PlanHistory>(`${path}/latest-plan`, { signal });
+      const settings = api<ModeSettings>(`${path}/mode-settings`, {
+        signal,
+      }).catch(() => null);
+      void history.then(
+        async ({ latestTurnId, plan: found }) => {
+          if (signal.aborted) return;
+          const saved = readSavedPlan(tid);
+          const next = found && {
+            ...found,
+            deferred:
+              saved?.turnId === found.turnId &&
+              saved.planItemId === found.planItemId &&
+              saved.deferred,
           };
-          writeSavedPlan(tid, next);
-          setCandidate(next);
-          setVerified(true);
-        } catch {
-          // Until rechecked, a previously saved plan remains disabled.
-        }
-      })();
+          writeSavedPlan(
+            tid,
+            next && {
+              turnId: next.turnId,
+              planItemId: next.planItemId,
+              deferred: next.deferred,
+            },
+          );
+          setPlan(next);
+          const native = await settings;
+          if (signal.aborted) return;
+          setVerified(
+            native && native.expectedTurnId === latestTurnId
+              ? { ...native, version }
+              : null,
+          );
+          setChecking(false);
+        },
+        () => {
+          if (signal.aborted) return;
+          setVerified(null);
+          setChecking(false);
+        },
+      );
     };
-    const saved = readSavedPlan(tid);
-    if (editable && connected && saved) confirm(saved.turnId, saved);
-    const completed = (event: Event) => {
-      const data = (
-        event as CustomEvent<{
-          threadId: string;
-          turn: { id: string; status: string };
-        }>
+    verify();
+    const { signal } = request;
+    const onAccepted = (event: Event) => {
+      if ((event as CustomEvent<{ threadId: string }>).detail.threadId === tid)
+        setInputAccepted(true);
+    };
+    const onTurn = (event: Event) => {
+      if ((event as CustomEvent<{ threadId: string }>).detail.threadId !== tid)
+        return;
+      setInputAccepted(false);
+      verify();
+    };
+    const onReceipt = (event: Event) => {
+      const { entry, receipt } = (
+        event as CustomEvent<{ entry: PendingOperation; receipt: Receipt }>
       ).detail;
       if (
-        !editable ||
-        !connected ||
-        data.threadId !== tid ||
-        data.turn.status !== "completed" ||
-        seen.current.has(data.turn.id)
-      )
-        return;
-      seen.current.add(data.turn.id);
-      confirm(data.turn.id);
+        entry.threadId === tid &&
+        (entry.action === "send" || entry.action === "steer") &&
+        receipt.state === "failed"
+      ) {
+        setInputAccepted(false);
+        verify();
+      }
     };
-    const continued = (event: Event) => {
-      if ((event as CustomEvent<{ threadId: string }>).detail.threadId === tid)
-        dismiss();
-    };
-    let previousMode = getPlanMode(tid);
-    const unsubscribe = subscribePlanMode(() => {
-      const state = getPlanMode(tid);
-      if (state === previousMode) return;
-      previousMode = state;
-      if (state.target) revision.current++;
-      else if (state.current && state.current !== "plan") dismiss();
-    });
-    window.addEventListener("samaya:input-accepted", continued);
-    window.addEventListener("samaya:turn-started", continued);
-    window.addEventListener("samaya:turn-completed", completed);
+    window.addEventListener("samaya:receipt-resolved", onReceipt, { signal });
+    window.addEventListener("samaya:input-accepted", onAccepted, { signal });
+    window.addEventListener("samaya:turn-started", onTurn, { signal });
+    window.addEventListener("samaya:turn-completed", onTurn, { signal });
+    window.addEventListener("samaya:plan-execution", onTurn, { signal });
     return () => {
-      alive = false;
-      controller.abort();
-      unsubscribe();
-      window.removeEventListener("samaya:input-accepted", continued);
-      window.removeEventListener("samaya:turn-started", continued);
-      window.removeEventListener("samaya:turn-completed", completed);
+      request.abort();
+      currentRequest?.abort();
     };
-  }, [tid, editable, connected, dismiss]);
-  if (
-    !candidate ||
-    (modeState.target ?? modeState.current ?? "plan") !== "plan"
-  )
-    return null;
-  const disabled =
-    busy ||
-    !editable ||
-    !connected ||
-    uncertain ||
-    active ||
-    !verified ||
-    !!modeState.target;
+  }, [tid, connected, turnId, active, refresh, mode.version]);
+
+  const actionable =
+    plan &&
+    editable &&
+    connected &&
+    !uncertain &&
+    !active &&
+    !inputAccepted &&
+    !checking &&
+    !mode.target &&
+    !plan.execution &&
+    verified?.version === mode.version &&
+    verified.current === "plan" &&
+    verified.expectedTurnId === plan.turnId;
+  if (!plan || !actionable) return null;
+
   const execute = async (clearContext: boolean) => {
-    if (disabled) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
       const result = await run("plan_execute", {
         threadId: tid,
-        turnId: candidate.turnId,
-        planItemId: candidate.planItemId,
+        turnId: plan.turnId,
+        planItemId: plan.planItemId,
         clearContext,
       });
       if (!result) {
         setError("执行未完成，请查看操作结果。");
         return;
       }
-      dismiss();
+      setPlan((previous) =>
+        previous?.turnId === plan.turnId &&
+        previous.planItemId === plan.planItemId
+          ? {
+              ...previous,
+              execution: result.result?.turn ? "executed" : "uncertain",
+            }
+          : previous,
+      );
       const target = result.result?.threadId;
       if (typeof target === "string" && target !== tid) open(target);
     } finally {
       setBusy(false);
+      setRefresh((value) => value + 1);
     }
   };
+
   return (
-    <section className="plan-actions" aria-label="计划已完成">
-      <span>计划已完成</span>
+    <section className="plan-actions" aria-label="执行计划" aria-busy={busy}>
       <div className="plan-actions-buttons">
         <button
           type="button"
           className="primary"
-          disabled={disabled}
+          disabled={busy}
           onClick={() => void execute(false)}
         >
-          执行
+          执行计划
         </button>
         <button
           type="button"
           className="quiet"
-          disabled={disabled}
+          disabled={busy}
           onClick={() => void execute(true)}
         >
           清空上下文执行
         </button>
-        {!candidate.deferred && (
+        {!plan.deferred && (
           <button
             type="button"
             className="quiet"
-            disabled={disabled}
+            disabled={busy}
             onClick={() => {
-              const deferred = { ...candidate, deferred: true };
-              writeSavedPlan(tid, deferred);
-              setCandidate(deferred);
+              writeSavedPlan(tid, {
+                turnId: plan.turnId,
+                planItemId: plan.planItemId,
+                deferred: true,
+              });
+              setPlan({ ...plan, deferred: true });
             }}
           >
             留在计划模式

@@ -36,9 +36,7 @@ try {
   expect(calls.calls[0].body.response.answers.scope.answers).toEqual([
     "同会话",
   ]);
-  await page
-    .getByRole("button", { name: "搜索任务与项目", exact: true })
-    .click();
+  await page.keyboard.press("Control+k");
   const search = page.getByLabel("统一搜索", { exact: true });
   await expect(search).toBeFocused();
   await search.fill("Samaya");
@@ -62,14 +60,13 @@ try {
   await expect(
     page.locator('.detail-tabs button[aria-current="page"]'),
   ).toHaveText("改动与产物");
-  await page
-    .getByRole("button", { name: "搜索任务与项目", exact: true })
-    .click();
+  const previous = await page.evaluateHandle(() => document.activeElement);
+  await page.keyboard.press("Control+k");
   await expect(page.getByText("最近", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(
-    page.getByRole("button", { name: "搜索任务与项目", exact: true }),
-  ).toBeFocused();
+  await expect
+    .poll(() => previous.evaluate((el) => document.activeElement === el))
+    .toBe(true);
   console.log(
     "Inline confirmation, actual project/file results, compact search, focus recovery and accessibility passed.",
   );

@@ -19,7 +19,7 @@ def test_text_and_image_only_inputs():
         {"type": "text", "text": "检查图片"},
         {"type": "image", "url": PNG},
     ]
-    assert message_inputs("", [image]) == [{"type": "image", "url": PNG}]
+    assert message_inputs("", [image] * 8) == [{"type": "image", "url": PNG}] * 8
     Operations.validate_action(
         "send", {"threadId": "t", "text": "", "images": [image], "expectedTurnId": None}
     )
@@ -33,7 +33,6 @@ def test_text_and_image_only_inputs():
         [{"url": "data:image/svg+xml;base64,AAAA"}],
         [{"url": "data:image/png;base64,AAAA"}],
         [{"url": "data:image/png;base64,A="}],
-        [{"url": PNG}] * 6,
         [{"url": "data:image/png;base64," + "A" * (MAX_IMAGE_BYTES * 2)}],
     ],
 )

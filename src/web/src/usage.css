@@ -404,13 +404,27 @@
   margin-inline-start: auto;
 }
 
-.monitor-page.settings-page {
-  max-width: 720px;
-  width: calc(100% - 64px);
-  margin: 64px auto 48px;
-  padding: 0;
+.settings-scroll {
+  overflow: auto;
+  scrollbar-gutter: stable;
 }
-.settings-page > h2 {
+.monitor-page.settings-page {
+  flex: none;
+  overflow: visible;
+  width: 100%;
+  max-width: 784px;
+  margin-inline: auto;
+  padding: 64px 32px 48px;
+  overflow-wrap: anywhere;
+}
+.settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.settings-heading h2 {
   font-size: 24px;
   line-height: 36px;
   font-weight: 500;
@@ -482,8 +496,7 @@
 
 @media (max-width: 799px) {
   .monitor-page.settings-page {
-    width: calc(100% - 32px);
-    margin: 24px auto;
+    padding: 24px 16px;
   }
   .theme-setting-row {
     align-items: start;

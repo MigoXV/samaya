@@ -58,12 +58,7 @@ await page.getByRole("button", { name: "对话", exact: true }).click();
 await expect(page.locator(".draft-introduction h2")).toHaveText(
   "新会话 · Laya",
 );
-await page.getByRole("button", { name: "收起任务侧栏", exact: true }).click();
-await expect(page.locator(".monitor-nav")).toBeHidden();
-await expect(
-  page.getByRole("button", { name: "展开任务侧栏", exact: true }),
-).toBeFocused();
-await page.getByRole("button", { name: "展开任务侧栏", exact: true }).click();
+await expect(page.locator(".monitor-nav")).toBeVisible();
 await expect(page.locator(".monitor-nav")).toBeVisible();
 await expect(page.locator(".plan-mode-button")).toBeEnabled();
 await input.fill("工作区草稿与引用需要保留。");

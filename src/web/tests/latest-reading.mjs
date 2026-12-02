@@ -2,6 +2,7 @@ import { chromium, expect } from "@playwright/test";
 import { fixture, install } from "./monitor-fixture.mjs";
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const context = await browser.newContext({
+  ignoreHTTPSErrors: true,
   viewport: { width: 1440, height: 960 },
 });
 const state = fixture();
@@ -176,15 +177,26 @@ expect(requests.some((url) => url.includes("limit=1&cursor=older-turns"))).toBe(
 );
 // Re-entering the workspace starts at the newest tail, even after an earlier visit.
 await page
-  .locator(".monitor-nav-items")
-  .getByRole("button", { name: "任务总览", exact: true })
+  .getByRole("button", { name: "Samaya · 任务总览", exact: true })
   .click();
-await expect(
-  page.locator(".task-overview"),
-).toBeVisible();
+await expect(page.locator(".task-overview")).toBeVisible();
 await page.locator('[data-task-id="demo-0"].overview-task').click();
 await expect.poll(distance).toBeLessThan(2);
 await expect(page.locator('[data-turn-id="turn-old"]')).toHaveCount(0);
+await reader.evaluate((el) => (el.scrollTop = 100));
+const composer = page.locator(".composer-editor");
+await composer.fill(
+  Array.from({ length: 30 }, (_, index) => `草稿第 ${index + 1} 行`).join("\n"),
+);
+await composer.press("Control+End");
+await page.keyboard.insertText("。");
+const draftDistance = await composer.evaluate(
+  (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+);
+expect(draftDistance).toBeLessThan(2);
+expect(await distance()).toBeGreaterThan(32);
+await page.locator(".composer-send").click();
+await expect.poll(distance).toBeLessThan(2);
 console.log(
   "Latest content loads before turn metadata; tail entry, far-only jump, paging anchors and live-follow behavior passed.",
 );

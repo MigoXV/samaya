@@ -7,7 +7,6 @@ import type {
 } from "react";
 import {
   IMAGE_TYPES,
-  MAX_IMAGES,
   MAX_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
   readImage,
@@ -272,15 +271,12 @@ export function ComposerInput({
       ? "支持粘贴 PNG、JPEG、WebP 或 GIF 图片。"
       : files.some((file) => !file.size || file.size > MAX_IMAGE_BYTES)
         ? "每张图片应小于等于 5 MB，且不能为空。"
-        : images.length + pendingImages.current.count + files.length >
-            MAX_IMAGES
-          ? "每条消息最多添加 5 张图片。"
-          : images.reduce((sum, image) => sum + image.size, 0) +
-                pendingImages.current.bytes +
-                bytes >
-              MAX_TOTAL_IMAGE_BYTES
-            ? "每条消息的图片总大小不能超过 10 MB。"
-            : "";
+        : images.reduce((sum, image) => sum + image.size, 0) +
+              pendingImages.current.bytes +
+              bytes >
+            MAX_TOTAL_IMAGE_BYTES
+          ? "每条消息的图片总大小不能超过 10 MB。"
+          : "";
     if (message) {
       setImageError(message);
       return;
@@ -760,6 +756,7 @@ export function ComposerInput({
           }
           value={value}
           rows={1}
+          enterKeyHint={textOnly ? "done" : "enter"}
           disabled={disabled}
           onValueChange={(text, caret) => {
             recall.current = null;
@@ -782,6 +779,8 @@ export function ComposerInput({
           placeholder={placeholder ?? (active ? "追加当前指令…" : "发送消息…")}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            const touchInput = window.matchMedia("(pointer: coarse)").matches;
+            if (e.key === "Enter" && touchInput && !textOnly) return;
             if (textOnly) {
               if (e.key === "Escape" && onCancel) {
                 e.preventDefault();

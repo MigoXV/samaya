@@ -35,9 +35,11 @@ export function ReadingSurface({
       // Native item boundaries remain stable when a prepended reply takes the author label.
       const candidates = [
         ...el.querySelectorAll<HTMLElement>(
-          "[data-item-id]:has(> .message), .work-summary, .conversation-time",
+          "[data-item-id]:has(> .message)",
         ),
-        ...el.querySelectorAll<HTMLElement>(".turn-divider"),
+        ...el.querySelectorAll<HTMLElement>(
+          ".work-summary, .conversation-time, .turn-divider",
+        ),
       ];
       const node = candidates.find((n) => {
         const rect = n.getBoundingClientRect();
@@ -115,6 +117,16 @@ export function ReadingSurface({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(restore);
     };
+    const followSubmission = (event: Event) => {
+      if (tab !== "work" || (event as CustomEvent<string>).detail !== tid)
+        return;
+      prepend = null;
+      anchor = null;
+      restoring = false;
+      follow.current = true;
+      positions.set(key, Infinity);
+      restore();
+    };
     restore();
     const observer = new ResizeObserver(restore);
     observer.observe(el.firstElementChild!);
@@ -135,6 +147,7 @@ export function ReadingSurface({
     el.addEventListener("keydown", keydown);
     el.addEventListener("samaya:prepend-history", preserve);
     el.addEventListener("samaya:resize-message", resizeMessage);
+    window.addEventListener("samaya:follow-thread", followSubmission);
     return () => {
       positions.set(key, follow.current ? Infinity : el.scrollTop);
       cancelAnimationFrame(frame);
@@ -147,6 +160,7 @@ export function ReadingSurface({
       el.removeEventListener("keydown", keydown);
       el.removeEventListener("samaya:prepend-history", preserve);
       el.removeEventListener("samaya:resize-message", resizeMessage);
+      window.removeEventListener("samaya:follow-thread", followSubmission);
       if (positions.size > 100)
         positions.delete(positions.keys().next().value!);
     };

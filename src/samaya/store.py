@@ -32,6 +32,10 @@ class Store:
         self.db.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, fingerprint TEXT, state TEXT, result TEXT, created REAL);
+        CREATE TABLE IF NOT EXISTS plan_executions(
+            thread_id TEXT, turn_id TEXT, item_id TEXT, operation_id TEXT NOT NULL,
+            PRIMARY KEY(thread_id, turn_id, item_id)
+        );
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT, created REAL);
         CREATE TABLE IF NOT EXISTS thread_order(thread_id TEXT PRIMARY KEY, ordered_at REAL);
         CREATE TABLE IF NOT EXISTS ordering_turns(thread_id TEXT, turn_id TEXT, PRIMARY KEY(thread_id,turn_id));
@@ -39,9 +43,24 @@ class Store:
         CREATE TABLE IF NOT EXISTS watched(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS pending_thread_titles(thread_id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS token_usage(thread_id TEXT PRIMARY KEY, payload TEXT, observed REAL);
+        CREATE TABLE IF NOT EXISTS instance_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.db.execute("UPDATE operations SET state='uncertain' WHERE state='pending'")
         self.db.commit()
+
+    def browser_title(self) -> str:
+        row = self.db.execute(
+            "SELECT value FROM instance_settings WHERE key='browser_title'"
+        ).fetchone()
+        return row[0] if row else "Samaya"
+
+    def set_browser_title(self, title: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO instance_settings VALUES ('browser_title', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (title,),
+            )
 
     def reserve(self, key: str, body: dict) -> tuple[bool, dict]:
         fingerprint = hashlib.sha256(
@@ -86,6 +105,26 @@ class Store:
             if row
             else None
         )
+
+    def plan_execution(self, identity: tuple[str, str, str]) -> str | None:
+        row = self.db.execute(
+            "SELECT o.state, o.result FROM plan_executions p "
+            "JOIN operations o ON o.id=p.operation_id "
+            "WHERE p.thread_id=? AND p.turn_id=? AND p.item_id=?",
+            identity,
+        ).fetchone()
+        if not row or row[0] == "failed":
+            return None
+        if row[0] == "succeeded":
+            return "executed" if json.loads(row[1] or "{}").get("turn") else "uncertain"
+        return row[0]
+
+    def track_plan_execution(self, identity: tuple[str, str, str], key: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO plan_executions VALUES (?,?,?,?)",
+                (*identity, key),
+            )
 
     def token_usage(self, thread_id: str) -> dict | None:
         row = self.db.execute(

@@ -11,8 +11,8 @@ MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024
 def message_inputs(text: str, images: list, *, allow_empty: bool = False) -> list[dict]:
     if not isinstance(text, str):
         raise ValueError("无效的消息文本")  # noqa: TRY004 - operation rejection
-    if not isinstance(images, list) or len(images) > 5:
-        raise ValueError("每条消息最多添加 5 张图片")
+    if not isinstance(images, list):
+        raise ValueError("无效的图片列表")  # noqa: TRY004 - operation rejection
     inputs = [{"type": "text", "text": text}] if text.strip() else []
     total = 0
     for image in images:

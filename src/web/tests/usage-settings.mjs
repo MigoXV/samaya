@@ -100,6 +100,7 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8765");
   await expect(page.locator(".monitor-nav .theme-control")).toHaveCount(0);
+  await page.getByRole("button", { name: "设置与连接", exact: true }).click();
   const logo = page.locator(".monitor-brand img");
   await expect(logo).toHaveAttribute("src", "/figma/samaya-symbol-abyssus.svg");
   await expect(logo).toHaveCSS("background-color", "rgb(17, 24, 32)");
@@ -115,7 +116,41 @@ try {
       natural: el.naturalWidth,
     })),
   ).toEqual({ loaded: true, width: 24, natural: 24 });
-  await page.getByRole("button", { name: "设置与连接", exact: true }).click();
+  const settings = page.locator(".settings-scroll");
+  const field = page.getByRole("textbox", { name: "浏览器标题", exact: true });
+  await page.setViewportSize({ width: 1440, height: 530 });
+  for (const theme of ["abyssus", "vallum"]) {
+    await page.evaluate(
+      (value) => window.samayaTheme.setPreference(value),
+      theme,
+    );
+    await field.focus();
+    const geometry = await settings.evaluate((node) => {
+      const field = node.querySelector("#browser-title");
+      const content = node.querySelector(".settings-page");
+      return {
+        right: node.getBoundingClientRect().right,
+        viewport: innerWidth,
+        scrolling: node.scrollHeight > node.clientHeight,
+        gutter: getComputedStyle(node, "::-webkit-scrollbar").width,
+        contentOverflow: getComputedStyle(content).overflow,
+        focusSpace:
+          field.getBoundingClientRect().left -
+          node.getBoundingClientRect().left,
+      };
+    });
+    expect(geometry).toMatchObject({
+      right: geometry.viewport,
+      scrolling: true,
+      gutter: "6px",
+      contentOverflow: "visible",
+    });
+    expect(geometry.focusSpace).toBeGreaterThan(4);
+  }
+  await page.getByText("连接详情与数据边界").click();
+  await expect(settings).toHaveCSS("overflow-y", "auto");
+  await page.getByText("连接详情与数据边界").click();
+  await page.setViewportSize({ width: 1440, height: 960 });
   await expect(page.getByRole("group", { name: "主题" })).toBeVisible();
   await page.getByRole("button", { name: "苍渊", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "abyssus");
@@ -152,7 +187,9 @@ try {
   await expect(page.getByText("1.28B", { exact: true })).toBeVisible();
   await expect(page.getByText("24.5M", { exact: true })).toBeVisible();
   const calendar = page.getByRole("group", { name: "每日 Token 活动" });
-  await calendar.getByRole("button", { name: /11月20日.*250,000 Token/ }).click();
+  await calendar
+    .getByRole("button", { name: /11月20日.*250,000 Token/ })
+    .click();
   await expect(page.getByText(/11月20日.*· 250K Token/)).toBeVisible();
   const zeroDay = calendar.getByRole("button", { name: /11月26日.*，0 Token/ });
   await zeroDay.click();

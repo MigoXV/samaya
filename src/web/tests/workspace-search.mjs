@@ -14,7 +14,8 @@ try {
   }
   const { broadcast } = await install(context, state);
   const page = await context.newPage();
-  await page.goto(process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8788");
+  const base = process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8788";
+  await page.goto(new URL("/?thread=demo-6", base).href);
   // Workspace titles and controls must stay fixed when expansion introduces a scrollbar.
   const headings = page.locator(".nav-workspace-heading");
   const positions = () =>
@@ -30,6 +31,11 @@ try {
       }),
     );
   await expect(headings).toHaveCount(3);
+  for (const button of await headings
+    .locator("button[aria-expanded=true]:not([aria-haspopup])")
+    .all()) {
+    await button.click();
+  }
   const before = await positions();
   for (const heading of await headings.all()) {
     await heading.locator("button[aria-expanded]:not([aria-haspopup])").click();
@@ -43,6 +49,9 @@ try {
     await heading.locator("button[aria-expanded]:not([aria-haspopup])").click();
   }
   expect(await positions()).toEqual(before);
+  await page
+    .getByRole("button", { name: "Samaya · 任务总览", exact: true })
+    .click();
   const search = page.getByRole("searchbox", { name: "搜索工作区" });
   await expect(search).toBeVisible();
   await page.locator(".scope-trigger").first().click();
@@ -69,9 +78,7 @@ try {
     .getByRole("group", { name: "选择状态" })
     .getByRole("button", { name: "待我处理", exact: true })
     .click();
-  await page
-    .getByRole("button", { name: "搜索任务与项目", exact: true })
-    .click();
+  await page.keyboard.press("Control+k");
   await page.getByRole("searchbox", { name: "统一搜索" }).fill("samaya");
   await page
     .locator(".palette-results button")

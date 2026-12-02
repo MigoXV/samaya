@@ -125,6 +125,8 @@
   flex-grow: 1;
 }
 .nav-workspaces .eyebrow {
+  color: var(--text-primary);
+  font-size: 14px;
   display: block;
   padding: 6px 10px;
 }
@@ -199,17 +201,6 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
-.monitor-nav .nav-conversation-row:is(.conversation-running, .conversation-awaiting) {
-  background: var(--selected);
-  color: var(--text-primary);
-  border-color: transparent;
-}
-.nav-conversation-row:is(.conversation-running, .conversation-awaiting) .nav-conversation-status {
-  color: var(--text-primary);
-}
-.monitor-nav .nav-conversation-row:is(.conversation-running, .conversation-awaiting):hover {
-  background: color-mix(in srgb, var(--selected) 80%, var(--hover));
-}
 .nav-workspace-threads > small {
   padding: 8px;
 }
@@ -217,18 +208,11 @@
   background: var(--selected);
   color: var(--text-primary);
 }
-.workspace-running > header,
-:is(.workspace-running, .workspace-awaiting) > .nav-workspace-heading {
-  background: var(--selected);
-}
 .nav-workspace-heading {
   transition: background var(--av-transition);
 }
 .nav-workspace-heading:hover {
   background: var(--hover);
-}
-:is(.workspace-running, .workspace-awaiting) > .nav-workspace-heading:hover {
-  background: color-mix(in srgb, var(--selected) 80%, var(--hover));
 }
 .monitor-shell .nav-workspaces button:hover {
   border-color: transparent;
@@ -386,6 +370,7 @@
   max-width: 100%;
   margin: 16px 0;
   padding: 10px 12px;
+  border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
 }

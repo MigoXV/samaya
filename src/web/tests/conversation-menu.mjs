@@ -184,7 +184,7 @@ try {
     await p.keyboard.press("Escape");
   }
   await p.setViewportSize({ width: 390, height: 844 });
-  await p.getByRole("button", { name: "导航", exact: true }).click();
+  await p.getByRole("button", { name: "工作区", exact: true }).click();
   await row("demo-6")
     .locator("..")
     .getByRole("button", { name: /更多操作/ })

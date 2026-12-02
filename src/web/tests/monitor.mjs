@@ -10,6 +10,7 @@ import {
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
+    ignoreHTTPSErrors: true,
   }),
   state = fixture(),
   { calls, broadcast } = await install(context, state),
@@ -57,7 +58,12 @@ await page
   .fill("演示：增加边界测试");
 await page.getByRole("button", { name: "追加指令" }).click();
 await expect
-  .poll(() => calls.filter((c) => c.action === "steer").length)
+  .poll(
+    () =>
+      calls.filter(
+        (c) => c.action === "send" && c.body.text === "演示：增加边界测试",
+      ).length,
+  )
   .toBe(1);
 await page.getByRole("button", { name: "停止当前轮次", exact: true }).click();
 await expect
@@ -86,7 +92,12 @@ await expect
   .poll(() => calls.filter((c) => c.action === "create").length)
   .toBe(1);
 await expect
-  .poll(() => calls.filter((c) => c.action === "send").length)
+  .poll(
+    () =>
+      calls.filter(
+        (c) => c.action === "send" && c.body.threadId === "demo-created",
+      ).length,
+  )
   .toBe(1);
 await returnToOverview(page);
 // Cross-tab resolution of the same request disables the old form.
@@ -139,7 +150,7 @@ for (const width of [390, 320]) {
 // Restore while keeping the current state: no submission may be replayed.
 const before = calls.length;
 await page.reload();
-await expect(page.locator(".task-overview")).toBeVisible();
+await expect(page.getByRole("list", { name: "任务列表" })).toBeVisible();
 expect(calls.length).toBe(before);
 const result = {
   demo: true,

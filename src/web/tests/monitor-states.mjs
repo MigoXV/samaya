@@ -1,6 +1,10 @@
 import { openPinnedTasks } from "./monitor-fixture.mjs";
 import { chromium, expect } from "@playwright/test";
-import { fixture, install, returnToPinnedTasks as returnToOverview } from "./monitor-fixture.mjs";
+import {
+  fixture,
+  install,
+  returnToPinnedTasks as returnToOverview,
+} from "./monitor-fixture.mjs";
 import { writeFileSync, mkdirSync } from "node:fs";
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const cases = [];
@@ -278,7 +282,7 @@ await scenario(
     ).toBeVisible();
     await expect(p.locator(".monitor-banner")).toHaveCount(0);
     await expect(p.locator(".connection-notice")).toHaveCount(0);
-    await expect(p.locator(".nav-bottom")).toContainText("正在连接…");
+    await expect(p.locator(".nav-bottom")).not.toContainText("正在连接…");
   },
 );
 

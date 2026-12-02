@@ -1,11 +1,5 @@
 import { useWorkspaceVisibility, workspaceOrder } from "./workspace-visibility";
-import {
-  Search,
-  PanelsTopLeft,
-  Pin,
-  Inbox,
-  Settings as SettingsIcon,
-} from "lucide-react";
+import { Settings as SettingsIcon } from "lucide-react";
 import { WorkspaceManagement } from "./WorkspaceManagement";
 import { OverviewScope } from "./OverviewScope";
 import { shortProject } from "./project-navigation";
@@ -291,7 +285,9 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
         ? "usage"
         : location.pathname.startsWith("/settings")
           ? "settings"
-          : "overview",
+          : location.pathname === "/pinned"
+            ? "pinned"
+            : "overview",
   );
   const [workspaceQuery, setWorkspaceQuery] = useState("");
   const [search, setSearch] = useState<string>(
@@ -303,13 +299,9 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     [filter, setFilter] = useState<string>(
       () => overviewPreferences().filter || "all",
     );
-  const [selected, setSelected] = useState<string>(
-      () =>
-        new URL(location.href).searchParams.get("thread") ||
-        (!legacyRecordsPath(location.pathname) && preferences().selected) ||
-        "",
-    ),
-    [focus, setFocus] = useState(false);
+  const [selected, setSelected] = useState(
+    () => new URL(location.href).searchParams.get("thread") || "",
+  );
   useEffect(() => {
     const url = new URL(location.href);
     if (!legacyRecordsPath(url.pathname)) return;
@@ -337,6 +329,16 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   const [projectMenu, setProjectMenu] = useState(false);
   const [taskNav, setTaskNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const openSearch = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k")
+        return;
+      event.preventDefault();
+      setSearchOpen(true);
+    };
+    window.addEventListener("keydown", openSearch);
+    return () => window.removeEventListener("keydown", openSearch);
+  }, []);
   const [sidebarScroll, setSidebarScroll] = useState(0);
   const [draftWorkspace, setDraftWorkspace] = useState(
     () => new URL(location.href).searchParams.get("workspace") || "",
@@ -431,11 +433,6 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   const connected = online && data?.connection === "connected";
   const connectionInterrupted =
     disconnected || data?.connection === "disconnected";
-  const connectionLabel = connected
-    ? "已连接 Codex"
-    : connectionInterrupted
-      ? "连接待恢复"
-      : "正在连接…";
   const requests = data?.pendingRequests || EMPTY;
   const selectedRecord = records.get(selected);
   const requestsByRoot = useMemo(() => {
@@ -691,7 +688,6 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   const closeDetail = () => {
     setDraftWorkspace("");
     setSelected("");
-    setFocus(false);
     const u = new URL(location.href);
     u.searchParams.delete("thread");
     history.replaceState(null, "", u);
@@ -740,7 +736,6 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     if (v === "attention") setProject("");
     setProjectMenu(false);
     setTaskNav(false);
-    setFocus(false);
     history.replaceState(
       null,
       "",
@@ -750,7 +745,9 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
           ? `/settings/usage${usageThread ? `?thread=${encodeURIComponent(usageThread)}` : ""}`
           : v === "settings"
             ? "/settings"
-            : "/",
+            : v === "pinned"
+              ? "/pinned"
+              : "/",
     );
   };
   const lastConversation = useRef("");
@@ -805,6 +802,10 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     const scope = String(body.requestKey || body.threadId || "create");
     if (submitting.current.has(scope)) return null;
     submitting.current.add(scope);
+    if ((action === "send" || action === "steer") && body.threadId)
+      window.dispatchEvent(
+        new CustomEvent("samaya:follow-thread", { detail: body.threadId }),
+      );
     setInFlightScopes((old) => [...old, scope]);
     setBusy(scope);
     if (!options?.localFeedback) {
@@ -1071,7 +1072,6 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     setSelected("");
     setDraftWorkspace(path);
     setTaskTab("work");
-    setFocus(false);
     setView("overview");
     setTaskNav(false);
     setError("");
@@ -1113,14 +1113,21 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     },
     [draftWorkspace],
   );
+  const [browserTitle, setBrowserTitle] = useState("Samaya");
   useEffect(() => {
-    document.title =
-      workMode && draftWorkspace
-        ? `新会话 · ${shortProject(draftWorkspace)} — Samaya`
-        : workMode && selectedRecord
-          ? `${threadTitle(selectedRecord.thread)} · ${projectName(selectedRecord.thread)} — Samaya`
-          : `${{ overview: "任务总览", pinned: "置顶任务", attention: "待我处理", settings: "设置与连接", usage: "使用情况", "workspace-management": "工作区管理", changes: "最近变化" }[view]} — Samaya`;
-  }, [view, workMode, draftWorkspace, selectedRecord]);
+    let active = true;
+    void api<{ browserTitle: string }>("/settings/browser-title")
+      .then((result) => {
+        if (active && result.browserTitle) setBrowserTitle(result.browserTitle);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    document.title = browserTitle;
+  }, [browserTitle]);
   useTaskNotifications(records, open);
   const recentProjects = orderedProjects
     .filter((cwd) => !visibility.hidden.has(cwd))
@@ -1168,12 +1175,12 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     : EMPTY;
   return (
     <div
-      className={`monitor-shell ${focus ? "focus-mode" : ""} ${workMode ? "task-is-open" : ""} ${taskNav ? "task-nav-open" : ""} ${overviewMode || view === "workspace-management" ? "overview-mode" : ""} ${view === "workspace-management" ? "workspace-management-mode" : ""} ${view === "settings" ? "settings-mode" : ""} ${view === "usage" ? "usage-mode" : ""} `}
+      className={`monitor-shell ${workMode ? "task-is-open" : ""} ${taskNav ? "task-nav-open" : ""} ${overviewMode || view === "workspace-management" ? "overview-mode" : ""} ${view === "workspace-management" ? "workspace-management-mode" : ""} ${overviewMode ? "standalone-overview" : ""} ${view === "settings" ? "settings-mode" : ""} ${view === "usage" ? "usage-mode" : ""} `}
     >
       <a className="skip-link" href="#monitor-main">
         跳到任务总览
       </a>
-      {taskNav && viewport.width < 1100 && (
+      {!overviewMode && taskNav && viewport.width < 1100 && (
         <button
           className="task-nav-backdrop"
           aria-label="关闭任务侧栏"
@@ -1181,60 +1188,34 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
         />
       )}
       <aside
+        hidden={overviewMode}
         className="monitor-nav"
         aria-label="工作台侧栏"
         role={taskNav && viewport.width < 1100 ? "dialog" : undefined}
         aria-modal={taskNav && viewport.width < 1100 ? true : undefined}
-        inert={
-          (focus && viewport.width >= 1100) ||
-          (viewport.width < 1100 && !taskNav)
-        }
+        inert={viewport.width < 1100 && !taskNav}
       >
-        <div className="monitor-brand">
-          <img src="/figma/samaya-symbol-abyssus.svg" alt="" />
-          Samaya
+        <div className="monitor-brand-row">
           <button
             type="button"
-            className="quiet nav-collapse"
-            aria-label={workMode ? "收起任务侧栏" : "收起工作台侧栏"}
-            onClick={() => {
-              if (viewport.width < 1100) setTaskNav(false);
-              else {
-                setFocus(true);
-                requestAnimationFrame(() =>
-                  document
-                    .querySelector<HTMLElement>(
-                      workMode ? ".task-sidebar-toggle" : ".mobile-nav-button",
-                    )
-                    ?.focus(),
-                );
-              }
-            }}
+            className="monitor-brand"
+            aria-label="Samaya · 任务总览"
+            onClick={() => navigate("overview")}
           >
-            ☰
+            <img src="/figma/samaya-symbol-abyssus.svg" alt="" />
+            Samaya
           </button>
+          {taskNav && viewport.width < 1100 && (
+            <button
+              className="quiet"
+              type="button"
+              aria-label="关闭工作区"
+              onClick={() => setTaskNav(false)}
+            >
+              关闭
+            </button>
+          )}
         </div>
-        <button
-          className="quiet"
-          onClick={() => {
-            setTaskNav(false);
-            setSearchOpen(true);
-          }}
-        >
-          <Search
-            size={16}
-            strokeWidth={1.5}
-            absoluteStrokeWidth
-            aria-hidden="true"
-          />
-          搜索任务与项目
-        </button>
-        <NavButtons
-          view={view}
-          navigate={navigate}
-          count={waitingCount}
-          unknown={unknownCount}
-        />
         <WorkspaceNavigation
           requests={requests}
           paths={orderedProjects}
@@ -1288,7 +1269,6 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
             />
             设置与连接
           </button>
-          <small role="status">{connectionLabel}</small>
         </div>
       </aside>
       {sidebarCommand && (
@@ -1315,18 +1295,15 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       )}
       <main
         id="monitor-main"
-        className="monitor-main"
-        inert={taskNav && viewport.width < 1100}
+        className={`monitor-main${view === "settings" ? " settings-scroll" : ""}`}
+        inert={!overviewMode && taskNav && viewport.width < 1100}
       >
         <header className="monitor-toolbar">
           <button
             className="mobile-nav-button"
-            onClick={() => {
-              if (viewport.width >= 1100) setFocus(false);
-              else setTaskNav(true);
-            }}
+            onClick={() => setTaskNav(true)}
           >
-            {focus ? "展开工作台侧栏" : "导航"}
+            工作区
           </button>
           <h1>
             {
@@ -1399,6 +1376,24 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
         )}
         {overviewMode && (
           <TaskOverview
+            actions={
+              <>
+                {!dialog && !requestTask && (error || notice) && (
+                  <button className="quiet" onClick={() => setDialog("receipts")}>
+                    查看操作反馈
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="quiet"
+                  aria-label="设置与连接"
+                  title="设置与连接"
+                  onClick={() => navigate("settings")}
+                >
+                  <SettingsIcon size={18} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              </>
+            }
             searching={!!workspaceQuery.trim()}
             visibility={visibility}
             manage={manageWorkspace}
@@ -1690,23 +1685,11 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                 >
                   <header className="task-heading">
                     <button
+                      type="button"
                       className="quiet task-sidebar-toggle"
-                      aria-label={
-                        focus || (viewport.width < 1100 && !taskNav)
-                          ? "展开任务侧栏"
-                          : "收起任务侧栏"
-                      }
-                      onClick={() => {
-                        if (viewport.width < 1100) {
-                          setFocus(false);
-                          setTaskNav(!taskNav);
-                        } else {
-                          setTaskNav(false);
-                          setFocus(!focus);
-                        }
-                      }}
+                      onClick={() => setTaskNav(true)}
                     >
-                      ☰
+                      工作区
                     </button>
                     <div className="task-reading-heading">
                       <div className="task-title-status">
@@ -2001,9 +1984,14 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           workState={
                             !connected
                               ? "disconnected"
-                              : requestsByRoot.get(rootId(selected, records))?.length || waitingUnknown(selectedRecord, EMPTY)
+                              : requestsByRoot.get(rootId(selected, records))
+                                    ?.length ||
+                                  waitingUnknown(selectedRecord, EMPTY)
                                 ? "waiting"
-                                : selectedRecord.error || !selectedRecord.confirmedAt || tick - selectedRecord.confirmedAt * 1000 > 45000
+                                : selectedRecord.error ||
+                                    !selectedRecord.confirmedAt ||
+                                    tick - selectedRecord.confirmedAt * 1000 >
+                                      45000
                                   ? "stale"
                                   : "running"
                           }
@@ -2022,11 +2010,14 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           )}
                         {taskTab === "work" && (
                           <PlanActions
-                            key={`${selected}:${connected}`}
+                            key={selected}
                             tid={selected}
+                            turnId={selectedRecord.turn?.id}
                             connected={connected}
                             uncertain={!!selectedRecord.error}
-                            active={selectedRecord.turn?.status === "inProgress"}
+                            active={
+                              selectedRecord.turn?.status === "inProgress"
+                            }
                             editable={
                               selectedRecord.thread.canAcceptDirectInput !==
                               false
@@ -2166,7 +2157,13 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
           />
         )}
         {view === "settings" && (
-          <SettingsView logout={logout} usage={() => navigate("usage")} />
+          <SettingsView
+            logout={logout}
+            usage={() => navigate("usage")}
+            back={() => navigate("overview")}
+            browserTitle={browserTitle}
+            onBrowserTitle={setBrowserTitle}
+          />
         )}
         {view === "usage" && (
           <UsageView
@@ -2554,62 +2551,6 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     </div>
   );
 }
-function NavButtons({
-  view,
-  navigate,
-  count,
-  unknown,
-}: {
-  view: View;
-  navigate: (v: View) => void;
-  count: number;
-  unknown: number;
-}) {
-  return (
-    <nav className="monitor-nav-items" aria-label="全局导航">
-      <button
-        aria-current={view === "overview" ? "page" : undefined}
-        onClick={() => navigate("overview")}
-      >
-        <PanelsTopLeft
-          size={16}
-          strokeWidth={1.5}
-          absoluteStrokeWidth
-          aria-hidden="true"
-        />
-        任务总览
-      </button>
-      <button
-        aria-current={view === "pinned" ? "page" : undefined}
-        onClick={() => navigate("pinned")}
-      >
-        <Pin
-          size={16}
-          strokeWidth={1.5}
-          absoluteStrokeWidth
-          aria-hidden="true"
-        />
-        置顶任务
-      </button>
-      <button
-        aria-current={view === "attention" ? "page" : undefined}
-        onClick={() => navigate("attention")}
-      >
-        <Inbox
-          size={16}
-          strokeWidth={1.5}
-          absoluteStrokeWidth
-          aria-hidden="true"
-        />
-        <span>待我处理</span>
-        <span className="nav-pending-count">
-          {count}
-          {unknown ? " · 待核对" : ""}
-        </span>
-      </button>
-    </nav>
-  );
-}
 function TaskComposer({
   record,
   pending,
@@ -2794,15 +2735,23 @@ function TaskComposer({
       sessionStorage.getItem("samaya.draft." + id) !== source
     )
       return;
-    const remaining = range ? source.slice(0, range.start) + source.slice(range.end) : "";
+    const remaining = range
+      ? source.slice(0, range.start) + source.slice(range.end)
+      : "";
     sessionStorage.setItem("samaya.draft." + id, remaining);
     setDraft((current) => (current === source ? remaining : current));
     if (!range) {
       sessionStorage.setItem("samaya.references." + id, "[]");
-      setReferences((current) => current.filter((r) => !references.includes(r)));
+      setReferences((current) =>
+        current.filter((r) => !references.includes(r)),
+      );
     }
   }
-  function invoke(item: SlashCommand, args: string, range?: { start: number; end: number }) {
+  function invoke(
+    item: SlashCommand,
+    args: string,
+    range?: { start: number; end: number },
+  ) {
     const name = item.alias || item.name;
     let finished = false;
     const finish = () => {
@@ -2843,10 +2792,13 @@ function TaskComposer({
     }
     if (name === "init") {
       finish();
-      const prompt = "检查当前项目，生成或完善根目录 AGENTS.md，保留已有有效约定。";
-      setDraft(range
-        ? draft.slice(0, range.start) + prompt + draft.slice(range.end)
-        : prompt + (args ? "\n" + args : ""));
+      const prompt =
+        "检查当前项目，生成或完善根目录 AGENTS.md，保留已有有效约定。";
+      setDraft(
+        range
+          ? draft.slice(0, range.start) + prompt + draft.slice(range.end)
+          : prompt + (args ? "\n" + args : ""),
+      );
 
       return;
     }
@@ -3062,10 +3014,43 @@ function TaskComposer({
 function SettingsView({
   logout,
   usage,
+  back,
+  browserTitle,
+  onBrowserTitle,
 }: {
   logout: () => void;
   usage: () => void;
+  back: () => void;
+  browserTitle: string;
+  onBrowserTitle: (title: string) => void;
 }) {
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [titleFeedback, setTitleFeedback] = useState<{
+    text: string;
+    error?: boolean;
+  }>();
+  async function saveBrowserTitle() {
+    if (savingTitle) return;
+    setSavingTitle(true);
+    setTitleFeedback(undefined);
+    try {
+      const result = await api<{ browserTitle: string }>(
+        "/settings/browser-title",
+        {
+          method: "PUT",
+          body: JSON.stringify({ browserTitle: titleDraft ?? browserTitle }),
+        },
+      );
+      onBrowserTitle(result.browserTitle);
+      setTitleDraft(null);
+      setTitleFeedback({ text: "浏览器标题已保存" });
+    } catch (error) {
+      setTitleFeedback({ text: String(error), error: true });
+    } finally {
+      setSavingTitle(false);
+    }
+  }
   const [status, setStatus] = useState<Status | null>(null),
     [error, setError] = useState("");
   useEffect(() => {
@@ -3075,11 +3060,45 @@ function SettingsView({
   }, []);
   return (
     <section className="monitor-page settings-page">
-      <h2>设置与连接</h2>
+      <header className="settings-heading">
+        <h2>设置与连接</h2>
+        <button type="button" className="quiet" onClick={back}>任务总览</button>
+      </header>
       <p className="usage-caption">管理界面外观、通知和连接状态</p>
       <section className="settings-section">
         <h3>界面外观</h3>
         <ThemeSelect segmented />
+        <form
+          className="settings-browser-title"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveBrowserTitle();
+          }}
+        >
+          <label htmlFor="browser-title">浏览器标题</label>
+          <div>
+            <input
+              id="browser-title"
+              autoComplete="off"
+              value={titleDraft ?? browserTitle}
+              maxLength={80}
+              disabled={savingTitle}
+              onChange={(event) => {
+                setTitleDraft(event.target.value);
+                setTitleFeedback(undefined);
+              }}
+            />
+            <button type="submit" disabled={savingTitle || titleDraft === null}>
+              保存
+            </button>
+          </div>
+          <small>所有访问此实例的浏览器共用该标题。留空恢复 Samaya。</small>
+          {titleFeedback && (
+            <p role={titleFeedback.error ? "alert" : "status"}>
+              {titleFeedback.text}
+            </p>
+          )}
+        </form>
       </section>
       <NotificationSettings />
       <section className="settings-section">
