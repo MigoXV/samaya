@@ -1,6 +1,7 @@
 .model-selector {
   position: static;
   min-width: 0;
+  --model-ease-out: cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 .composer-input .model-trigger {
   display: flex;
@@ -33,12 +34,34 @@
   flex-shrink: 0;
 }
 .model-indicator {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   width: 12px;
   height: 12px;
   flex-shrink: 0;
+}
+.model-indicator > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity 120ms ease-out,
+    visibility 120ms;
+}
+.model-trigger[aria-busy="true"] .model-indicator > img,
+.model-trigger[aria-busy="false"] .model-indicator > .model-spinner {
+  opacity: 0;
+  visibility: hidden;
+}
+.model-trigger[aria-busy="false"] .model-indicator > .model-spinner {
+  animation-play-state: paused;
+}
+.model-indicator > img {
+  transition:
+    opacity 120ms ease-out,
+    visibility 120ms,
+    rotate 160ms var(--model-ease-out);
+}
+.model-trigger[aria-expanded="true"] .model-indicator > img {
+  rotate: 180deg;
 }
 .model-menu {
   position: absolute;
@@ -92,6 +115,29 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .model-menu,
+  .model-trigger .model-name {
+    animation: model-fade-in 160ms ease-out;
+  }
+  .model-menu-view {
+    animation: model-view-in 180ms var(--model-ease-out);
+  }
+  .model-list .model-menu-view {
+    --model-view-offset: 5px;
+  }
+}
+@keyframes model-fade-in {
+  from {
+    opacity: 0.6;
+  }
+}
+@keyframes model-view-in {
+  from {
+    opacity: 0.6;
+    translate: 0 var(--model-view-offset, -5px);
+  }
+}
 .reasoning-menu {
   padding: 12px;
 }
@@ -130,10 +176,23 @@
   color: var(--text-secondary);
 }
 .reasoning-slider {
+  --effort-position: calc(14px + (100% - 28px) * var(--effort-fraction));
   position: relative;
   height: 28px;
   border-radius: 14px;
   background: var(--surface-subtle);
+}
+.reasoning-slider::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: var(--effort-position);
+  translate: -50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  pointer-events: none;
 }
 .effort-stops {
   position: absolute;
@@ -165,14 +224,20 @@
   height: 24px;
   border: 0;
   border-radius: 50%;
-  background: var(--text-primary);
+  background: transparent;
 }
 .reasoning-slider input::-moz-range-thumb {
   width: 24px;
   height: 24px;
   border: 0;
   border-radius: 50%;
-  background: var(--text-primary);
+  background: transparent;
+}
+@media (forced-colors: active) {
+  .reasoning-slider::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
 }
 [data-theme="abyssus"] .model-trigger img,
 [data-theme="abyssus"] .effort-stops img {
@@ -234,7 +299,9 @@
   color: var(--text-primary);
 }
 .composer-input .fast-toggle[data-speed="default"],
-.composer-input .fast-toggle[aria-disabled="true"] {
+.composer-input
+  .model-controls:not([aria-busy="true"])
+  .fast-toggle[aria-disabled="true"] {
   color: var(--text-secondary);
 }
 .composer-input .fast-toggle:not([aria-disabled="true"]):hover {
@@ -242,6 +309,29 @@
 }
 .composer-input .fast-toggle[aria-disabled="true"] {
   cursor: default;
+}
+.fast-toggle svg {
+  stroke-width: 1.5;
+}
+.speed-bolt-rear {
+  opacity: 0;
+}
+.fast-toggle[data-speed="default"] .speed-bolt-front {
+  fill-opacity: 0;
+}
+.fast-toggle:not([data-speed="default"], [data-speed="ultrafast"])
+  .speed-bolt-front {
+  stroke-opacity: 0;
+}
+.fast-toggle[data-speed="ultrafast"] svg {
+  stroke-width: 1.25;
+}
+.fast-toggle[data-speed="ultrafast"] .speed-bolt-rear {
+  opacity: 0.8;
+  translate: 2px;
+}
+.fast-toggle[data-speed="ultrafast"] .speed-bolt-front {
+  translate: -2px;
 }
 .model-controls .model-trigger {
   padding-left: 0;
@@ -307,12 +397,51 @@
   .model-spinner {
     animation: none;
   }
+  .model-indicator > img {
+    transition:
+      opacity 120ms ease-out,
+      visibility 120ms;
+  }
 }
 
 .effort-progress {
   position: absolute;
   inset: 0 auto 0 0;
+  width: var(--effort-position);
   border-radius: inherit;
   background: color-mix(in srgb, var(--button-bg) 25%, transparent);
   pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fast-toggle {
+    transition: color 160ms ease-out;
+  }
+  .fast-toggle svg {
+    transition:
+      scale 160ms var(--model-ease-out),
+      stroke-width 160ms ease-out;
+  }
+  .fast-toggle:not([aria-disabled="true"]):active svg {
+    scale: 0.9;
+    transition-duration: 75ms;
+  }
+  .fast-toggle path {
+    transition:
+      translate 180ms var(--model-ease-out),
+      opacity 160ms ease-out,
+      fill-opacity 160ms ease-out,
+      stroke-opacity 160ms ease-out;
+  }
+  .reasoning-slider {
+    --effort-travel: 160ms;
+  }
+  .reasoning-slider:has(input:active) {
+    --effort-travel: 90ms;
+  }
+  .reasoning-slider::after {
+    transition: left var(--effort-travel) var(--model-ease-out);
+  }
+  .effort-progress {
+    transition: width var(--effort-travel) var(--model-ease-out);
+  }
 }

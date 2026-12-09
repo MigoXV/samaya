@@ -101,7 +101,7 @@ try {
   await editor.fill("");
   await trigger.click();
   await failed.getByRole("button", { name: "继续编辑", exact: true }).click();
-  await expect(editor).toHaveValue("未发送的文字");
+  await expect(editor).toHaveText("未发送的文字");
   await expect(editor).toBeFocused();
   await expect(panel).toBeHidden();
   await page

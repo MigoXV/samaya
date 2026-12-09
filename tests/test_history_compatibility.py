@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,6 +16,35 @@ def queries(tmp_path):
     result = SessionQueries(connection, store, SimpleNamespace(pending={}, progress={}))
     yield result
     store.close()
+
+
+async def test_native_subscription_is_shared_only_until_closed_or_reconnected(queries):
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def resume(method, params):
+        assert method == "thread/resume"
+        assert params == {"threadId": "t", "excludeTurns": True}
+        started.set()
+        await finish.wait()
+        return {}
+
+    queries.connection.rpc.side_effect = resume
+    first = asyncio.create_task(queries.join("t"))
+    await started.wait()
+    second = asyncio.create_task(queries.join("t"))
+    await asyncio.sleep(0)
+    finish.set()
+    await asyncio.gather(first, second)
+    await queries.join("t")
+    assert queries.connection.rpc.await_count == 1
+
+    queries.observe_settings({"method": "thread/closed", "params": {"threadId": "t"}})
+    await queries.join("t")
+    assert queries.connection.rpc.await_count == 2
+    queries.connection.connection_id = "generation-2"
+    await queries.join("t")
+    assert queries.connection.rpc.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -241,7 +271,7 @@ async def test_cli_paginated_session_can_read_resume_and_send(queries):
         "send", {"threadId": "cli", "text": "continue", "expectedTurnId": "previous"}
     )
     assert sent["turn"]["id"] == "new"
-    assert resume.await_count == 2
+    assert resume.await_count == 1
     queries.connection.rpc.reset_mock()
     with pytest.raises(ValueError, match="其他客户端已更新"):
         await actions.execute(

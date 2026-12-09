@@ -12,7 +12,6 @@ import {
   readImage,
 } from "./composer-images";
 import type { InputImage } from "./composer-images";
-import { api } from "./api";
 import { fileScope, queueFiles, useFileDraft } from "./composer-files";
 import { FileAttachments } from "./FileAttachments";
 import { ImagePreview } from "./ImagePreview";
@@ -22,15 +21,15 @@ import {
   slashInput,
   shellInput,
 } from "./composer-model";
-import type {
-  InputCatalog,
-  InputReference,
-  SlashCommand,
-} from "./composer-model";
+import type { InputReference, SlashCommand } from "./composer-model";
+import commandRegistry from "../../samaya/composer/command-registry.json";
+import { useInputCatalog } from "./composer-catalog";
 import "./composer.css";
 import { promptHistory, rememberPrompt } from "./prompt-history";
 import { ComposerEditor } from "./ComposerEditor";
 import { pastedTextFile } from "./pasted-text";
+
+const commands = commandRegistry as SlashCommand[];
 
 type Candidate = {
   key: string;
@@ -97,14 +96,12 @@ export function ComposerInput({
   submitLabel?: string;
   onCancel?: () => void;
 }) {
-  const [catalog, setCatalog] = useState<InputCatalog | null>(null),
-    [error, setError] = useState(""),
-    [loading, setLoading] = useState(false),
+  const [error, setError] = useState(""),
     [refresh, setRefresh] = useState(0);
   const [caret, setCaret] = useState(value.length),
     [dismissed, setDismissed] = useState(false),
     [manual, setManual] = useState<"skills" | "apps" | "commands" | null>(null),
-    [selected, setSelected] = useState(0),
+    [selected, setSelected] = useState<string | null>(null),
     [literal, setLiteral] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null),
     menu = useRef<HTMLDivElement>(null),
@@ -300,43 +297,6 @@ export function ComposerInput({
       }
     }
   }
-  useEffect(() => {
-    let alive = true;
-    const controller = new AbortController();
-    if (!cwd) return;
-    let inFlight = false;
-    const fetchCatalog = async (force = false) => {
-      if (inFlight) return;
-      inFlight = true;
-      setLoading(true);
-      try {
-        const q = new URLSearchParams(threadId ? { threadId } : { cwd });
-        if (force) q.set("refresh", "true");
-        const r = await api<InputCatalog>(`/input-catalog?${q}`, {
-          signal: controller.signal,
-        });
-        if (alive) {
-          setCatalog(r);
-          setError("");
-        }
-      } catch (e) {
-        if (alive) setError(String(e));
-      } finally {
-        inFlight = false;
-        if (alive) setLoading(false);
-      }
-    };
-    void fetchCatalog(refresh > 0);
-    const focus = () => void fetchCatalog();
-    window.addEventListener("focus", focus);
-    const timer = setInterval(focus, 30000);
-    return () => {
-      alive = false;
-      controller.abort();
-      clearInterval(timer);
-      window.removeEventListener("focus", focus);
-    };
-  }, [identity, cwd, threadId, refresh]);
   useLayoutEffect(() => {
     const el = input.current;
     const resize = () => {
@@ -366,11 +326,6 @@ export function ComposerInput({
       observer.disconnect();
     };
   }, [value]);
-  useEffect(() => {
-    menu.current
-      ?.querySelector('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
   const trigger =
     textOnly ||
     shellInput(value) !== null ||
@@ -386,19 +341,30 @@ export function ComposerInput({
         : "$"
       : trigger?.mode;
   const query = manual ? "" : trigger?.query.toLowerCase() || "";
-  const ready = catalog?.cwd === cwd;
+  const needsApps = mode === "$" && manual !== "skills";
+  const skillCatalog = useInputCatalog(
+    cwd,
+    threadId,
+    false,
+    !textOnly,
+    refresh,
+  );
+  const appCatalog = useInputCatalog(cwd, threadId, true, needsApps, refresh);
+  const menuCatalog = needsApps ? appCatalog : skillCatalog;
+  const catalog =
+    menuCatalog.data ?? (manual === "apps" ? undefined : skillCatalog.data);
   const candidates: Candidate[] = [];
-  if (mode && ready) {
-    if (mode === "/")
-      for (const c of catalog.commands || [])
-        candidates.push({
-          key: "command:" + c.name,
-          title: "/" + c.name,
-          description: c.description,
-          source: "内置命令",
-          command: c,
-          enabled: c.enabled,
-        });
+  if (mode === "/")
+    for (const c of commands)
+      candidates.push({
+        key: "command:" + c.name,
+        title: "/" + c.name,
+        description: c.description,
+        source: "内置命令",
+        command: c,
+        enabled: c.enabled,
+      });
+  if (mode && catalog) {
     for (const r of catalog.references) {
       if (
         (manual === "skills" && r.type !== "skill") ||
@@ -445,15 +411,27 @@ export function ComposerInput({
         Number(a.title.slice(1).startsWith(query)),
     )
     .slice(0, 100);
-  const selectedIndex = Math.min(selected, Math.max(0, matches.length - 1));
-  const stale = references.some(
-    (r) =>
-      r.cwd !== cwd ||
-      (ready &&
-        !catalog.references.some(
-          (n) => n.path === r.path && n.type === r.type && n.enabled,
-        )),
+  const selectedIndex = Math.max(
+    0,
+    matches.findIndex((c) => c.key === selected),
   );
+  const selectedKey = matches[selectedIndex]?.key;
+  useEffect(() => {
+    menu.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [mode, selectedIndex, selectedKey]);
+  const stale = references.some((r) => {
+    const data = r.type === "skill" ? skillCatalog.data : appCatalog.data;
+    return (
+      r.cwd !== cwd ||
+      (data &&
+        !data.errors.length &&
+        !data.references.some(
+          (n) => n.path === r.path && n.type === r.type && n.enabled,
+        ))
+    );
+  });
   function change(text: string) {
     if (textOnly) {
       onChange(text.replace(/[\r\n]+/g, " "));
@@ -461,12 +439,14 @@ export function ComposerInput({
     }
     onChange(text);
     onReferences(references.filter((r) => hasReference(text, r.name)));
+    setError("");
     setLiteral(false);
     setDismissed(false);
     setManual(null);
-    setSelected(0);
+    setSelected(null);
   }
   function choose(c: Candidate) {
+    setError("");
     if (c.command) {
       if (!c.enabled) return;
       const range =
@@ -504,7 +484,7 @@ export function ComposerInput({
     else if (value.startsWith("/")) onChange("");
     rememberPrompt(cwd, "/" + c.name);
     setManual(c.name);
-    setSelected(0);
+    setSelected(null);
     setCaret(range?.start ?? 0);
     setDismissed(true);
     input.current?.focus();
@@ -521,15 +501,16 @@ export function ComposerInput({
       return;
     const cmd =
       !literal && !images.length && !files.length && slashInput(value);
+    setError("");
     if (cmd) {
-      const c = catalog?.commands?.find((c) => c.name === cmd.name);
+      const c = commands.find((c) => c.name === cmd.name);
       if (c) {
         if (browse(c)) return;
         onCommand(c, cmd.args);
         setDismissed(true);
         return;
       }
-      const prompt = catalog?.prompts?.find(
+      const prompt = skillCatalog.data?.prompts?.find(
         (p) => "prompts:" + p.name === cmd.name,
       );
       if (prompt) {
@@ -545,7 +526,7 @@ export function ComposerInput({
         return;
       }
       const skills =
-        catalog?.references.filter(
+        skillCatalog.data?.references.filter(
           (r) => r.type === "skill" && r.name === cmd.name && r.enabled,
         ) || [];
       if (skills.length === 1) {
@@ -560,7 +541,11 @@ export function ComposerInput({
       setError(
         skills.length > 1
           ? "存在同名技能，请从候选中选择来源。"
-          : "未识别此命令；可修改命令，或明确按普通文本发送。",
+          : skillCatalog.error ||
+              (skillCatalog.loading
+                ? "正在读取技能和提示词，请稍后再试。"
+                : skillCatalog.data?.errors[0] ||
+                  "未识别此命令；可修改命令，或明确按普通文本发送。"),
       );
       setDismissed(true);
       return;
@@ -736,7 +721,14 @@ export function ComposerInput({
               </button>
             ))}
             {!matches.length && (
-              <p>{loading ? "正在读取目录…" : error || "没有匹配项"}</p>
+              <p>
+                {menuCatalog.loading
+                  ? "正在读取目录…"
+                  : menuCatalog.error || "没有匹配项"}
+              </p>
+            )}
+            {matches.length > 0 && menuCatalog.error && (
+              <small className="catalog-notice">{menuCatalog.error}</small>
             )}
             {catalog?.errors.map((e) => (
               <small className="catalog-notice" key={e}>
@@ -875,12 +867,14 @@ export function ComposerInput({
             }
             if (mode && ["ArrowDown", "ArrowUp"].includes(e.key)) {
               e.preventDefault();
-              setSelected(
-                (selectedIndex +
-                  (e.key === "ArrowDown" ? 1 : -1) +
-                  Math.max(matches.length, 1)) %
-                  Math.max(matches.length, 1),
-              );
+              if (matches.length) {
+                const next =
+                  (selectedIndex +
+                    (e.key === "ArrowDown" ? 1 : -1) +
+                    matches.length) %
+                  matches.length;
+                setSelected(matches[next].key);
+              }
               return;
             }
             if (
@@ -929,7 +923,7 @@ export function ComposerInput({
                   key={key}
                   onClick={(e) => {
                     setManual(key as "skills" | "apps" | "commands");
-                    setSelected(0);
+                    setSelected(null);
                     e.currentTarget.closest("details")?.removeAttribute("open");
                     input.current?.focus();
                   }}

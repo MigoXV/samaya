@@ -6,7 +6,9 @@ approval hook on AsyncCodex. Only this module accesses its private client.
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from openai_codex import AsyncCodex, CodexConfig
 from pydantic import BaseModel, ConfigDict
@@ -18,6 +20,7 @@ class ProtocolObject(BaseModel):
 
 class Adapter:
     def __init__(self, socket: str):
+        self.event_reader: ThreadPoolExecutor | None = None
         self.sdk = AsyncCodex(
             CodexConfig(
                 launch_args_override=(
@@ -37,16 +40,28 @@ class Adapter:
         await self.sdk.__aenter__()
 
     async def close(self) -> None:
-        await self.sdk.close()
+        try:
+            await self.sdk.close()
+        finally:
+            if self.event_reader is not None:
+                self.event_reader.shutdown(wait=False, cancel_futures=True)
+                self.event_reader = None
 
     async def request(self, method: str, params: dict | None = None) -> dict:
         client = self.sdk._client
         params = params or {}
         if method == "turn/start":
-            response = await client.turn_start(params["threadId"], params["input"])
+            options = (
+                {"clientUserMessageId": params["clientUserMessageId"]}
+                if "clientUserMessageId" in params
+                else None
+            )
+            response = await client.turn_start(
+                params["threadId"], params["input"], params=options
+            )
             client.unregister_turn_notifications(response.turn.id)
             return response.model_dump(mode="json", by_alias=True)
-        if method == "turn/steer":
+        if method == "turn/steer" and "clientUserMessageId" not in params:
             response = await client.turn_steer(
                 params["threadId"], params["expectedTurnId"], params["input"]
             )
@@ -68,7 +83,14 @@ class Adapter:
         return response.model_dump(by_alias=True)
 
     async def event(self) -> dict:
-        notification = await self.sdk._client.next_notification()
+        if self.event_reader is None:
+            self.event_reader = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="samaya-events"
+            )
+        # The SDK's asynchronous notification waiter uses the same executor as RPCs.
+        notification = await asyncio.get_running_loop().run_in_executor(
+            self.event_reader, self.sdk._client._sync.next_notification
+        )
         if notification.method != "samaya/event":
             raise RuntimeError("Unexpected SDK transport notification")
         return notification.payload.params

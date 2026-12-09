@@ -1,103 +1,30 @@
 """Versioned command registry. No arbitrary RPC or shell supplied by the browser."""
 
 import asyncio
+import json
 import time
+from importlib.resources import files
 
 from samaya.composer.catalog import InputCatalog
 from samaya.composer.models import model_options, model_rows
 from samaya.sessions.models import active_turn
 
-# Native UI commands are handled by the existing workbench; the rest by this service.
-UI = {
-    "new": "新建任务",
-    "resume": "切换已有任务",
-    "project": "选择工作区",
-    "local": "切换工作区",
-    "copy": "复制最新回复",
-    "skills": "浏览技能",
-    "apps": "浏览应用",
-    "init": "生成项目 Agent 说明",
-    "archive": "归档任务",
-    "delete": "删除任务",
-    "agent": "查看子任务",
-    "subagents": "查看子任务",
-    "theme": "切换主题",
-}
+_COMMANDS = json.loads(
+    files(__package__).joinpath("command-registry.json").read_text(encoding="utf-8")
+)
 NATIVE = {
-    "model": "选择模型",
-    "reasoning": "推理强度",
-    "fast": "服务档位",
-    "plan": "计划模式",
-    "permissions": "权限范围",
-    "memories": "会话记忆",
-    "rename": "重命名任务",
-    "compact": "压缩上下文",
-    "review": "原生代码审查",
-    "fork": "分支会话",
-    "side": "临时分支会话",
-    "goal": "持续目标",
-    "stop": "停止后台命令",
-    "status": "会话配置与用量",
-    "usage": "查看账号用量",
-    "diff": "工作区差异",
-    "ps": "后台进程",
-    "mcp": "MCP 状态与授权",
-    "hooks": "生命周期钩子",
-    "plugins": "已安装插件能力",
-    "feedback": "提交反馈",
+    row["name"]: row["description"]
+    for row in _COMMANDS
+    if row["kind"] == "native" and "alias" not in row
 }
 UNAVAILABLE = {
-    "personality": "0.160.0 已弃用该风格切换，不能保证改写现有指令。",
-    "approve": "当前未接入可核验的自动审查拒绝事件；请在原客户端处理。",
-    "cloud": "当前工作台连接本地常驻执行环境，没有云执行接口。",
-    "cloud-environment": "没有云环境选择接口。",
-    "ide-context": "浏览器没有连接 IDE 上下文提供器。",
-    "ide": "浏览器没有连接 IDE 上下文提供器。",
-    "pet": "桌面或终端专属能力。",
-    "pets": "桌面或终端专属能力。",
-    "worktree": "本版支持会话分支；独立 Git worktree 的创建与生命周期未接入。",
-    "task": "Samaya 创建任务必须指定受管工作目录。",
-    "mention": "本版未接入文件附件选择；可在正文明确引用工作区路径。",
-    "experimental": "不从工作台修改常驻 daemon 的全局实验设置。",
-    "import": "迁移外部客户端配置不属于当前会话操作。",
-    "logout": "请通过设置页退出 Samaya；不会退出共享 Codex 账号。",
-    "app": "当前已在浏览器工作台。",
-    "keymap": "终端键位配置不适用于网页。",
-    "vim": "终端编辑模式不适用于网页。",
-    "raw": "终端滚屏模式不适用于网页。",
-    "statusline": "终端状态栏不适用于网页。",
-    "title": "终端标题设置不适用于网页。",
-    "setup-default-sandbox": "Windows 宿主专属能力。",
-    "sandbox-add-read-dir": "Windows 宿主专属能力。",
-    "exit": "关闭浏览器不会停止任务。",
-    "quit": "关闭浏览器不会停止任务。",
-    "debug-config": "完整配置诊断可能包含敏感数据，请在原客户端查看。",
+    row["name"]: row["description"] for row in _COMMANDS if row["kind"] == "unavailable"
 }
-ALIASES = {"btw": "side", "clear": "new", "approvals": "permissions"}
+ALIASES = {row["name"]: row["alias"] for row in _COMMANDS if "alias" in row}
 
 
 def registry():
-    rows = [
-        {"name": n, "description": d, "kind": "ui", "enabled": True}
-        for n, d in UI.items()
-    ]
-    rows += [
-        {"name": n, "description": d, "kind": "native", "enabled": True}
-        for n, d in NATIVE.items()
-    ]
-    rows += [
-        {"name": n, "description": d, "kind": "unavailable", "enabled": False}
-        for n, d in UNAVAILABLE.items()
-    ]
-    for name, target in ALIASES.items():
-        rows.append(
-            {
-                **next(r for r in rows if r["name"] == target),
-                "name": name,
-                "alias": target,
-            }
-        )
-    return sorted(rows, key=lambda r: r["name"])
+    return [dict(row) for row in _COMMANDS]
 
 
 def field(name, label, options=None, value="", kind="text"):
@@ -112,6 +39,20 @@ def field(name, label, options=None, value="", kind="text"):
 
 def choices(rows, key="id", label="name"):
     return [{"value": r[key], "label": r.get(label) or r[key]} for r in rows]
+
+
+def configured_model(rows, configured, thread_model):
+    current_model = configured.get("model") or thread_model
+    models = model_options(rows, current_model)
+    selected = next((m for m in models if m["model"] == current_model), {})
+    return models, {
+        "model": current_model,
+        "reasoningEffort": configured.get("reasoningEffort")
+        or selected.get("defaultEffort"),
+        "serviceTier": configured.get("serviceTier")
+        or selected.get("defaultServiceTier")
+        or "default",
+    }
 
 
 class CommandService:
@@ -132,19 +73,10 @@ class CommandService:
 
     async def model_settings(self, tid, refresh=False, thread=None):
         thread = thread or (await self.queries.read(tid, latest_only=True))["thread"]
-        configured = await self.queries.settings(tid, refresh=refresh)
-        rows = await model_rows(self.connection)
-        current_model = configured.get("model") or thread.get("model")
-        models = model_options(rows, current_model)
-        selected = next((m for m in models if m["model"] == current_model), {})
-        current = {
-            "model": current_model,
-            "reasoningEffort": configured.get("reasoningEffort")
-            or selected.get("defaultEffort"),
-            "serviceTier": configured.get("serviceTier")
-            or selected.get("defaultServiceTier")
-            or "default",
-        }
+        configured, rows = await asyncio.gather(
+            self.queries.settings(tid, refresh=refresh), model_rows(self.connection)
+        )
+        models, current = configured_model(rows, configured, thread.get("model"))
         return {
             "models": models,
             "current": current,
@@ -152,6 +84,44 @@ class CommandService:
             "active": bool(active_turn(thread)),
             "editable": thread.get("canAcceptDirectInput") is not False,
         }
+
+    async def confirm_model_settings(self, tid, settings, patch, generation, revision):
+        rows = await model_rows(self.connection)
+        base_model = settings["current"]["model"]
+        desired = {"model": patch.get("model", base_model)}
+        for key, native in (
+            ("reasoningEffort", "effort"),
+            ("serviceTier", "serviceTier"),
+        ):
+            if native in patch:
+                desired[key] = patch[native]
+
+        def matches(configured):
+            if not desired.keys() <= configured.keys():
+                return False
+            _, current = configured_model(rows, configured, base_model)
+            # Fast and priority are aliases on different daemon/model versions.
+            if current["serviceTier"] in ("fast", "priority") and desired.get(
+                "serviceTier"
+            ) in ("fast", "priority"):
+                current["serviceTier"] = desired["serviceTier"]
+            return bool(configured["model"]) and all(
+                current[key] == value for key, value in desired.items()
+            )
+
+        confirmed = await self.queries.wait_model_settings(
+            tid, generation, revision, matches
+        )
+        if generation != self.connection.connection_id:
+            return None
+        if confirmed is None:
+            confirmed = await asyncio.wait_for(
+                self.queries.settings(tid, refresh=True, prefer_fresh_cache=False), 0.75
+            )
+        if generation != self.connection.connection_id or not matches(confirmed):
+            return None
+        models, current = configured_model(rows, confirmed, base_model)
+        return {**settings, "models": models, "current": current}
 
     async def context(self, tid, command):
         command = ALIASES.get(command, command)
@@ -503,6 +473,8 @@ class CommandService:
                         or old["serviceTier"] == "default"
                         else "default"
                     )
+            generation = self.connection.connection_id if settings else ""
+            revision = self.queries.settings_revision if settings else 0
             result = await rpc("thread/settings/update", patch)
             if cmd == "plan":
                 try:
@@ -532,21 +504,14 @@ class CommandService:
                     return {**result, "settingsPending": True}
             if cmd in ("model", "reasoning", "fast"):
                 try:
-                    confirmed = await self.model_settings(tid, refresh=True)
-                    for key, native_key in (
-                        ("model", "model"),
-                        ("reasoningEffort", "effort"),
-                        ("serviceTier", "serviceTier"),
-                    ):
-                        if (
-                            native_key in patch
-                            and patch[native_key] is not None
-                            and confirmed["current"][key] != patch[native_key]
-                        ):
-                            return {**result, "settingsPending": True}
-                    return {**result, "modelSettings": confirmed}
+                    confirmed = await self.confirm_model_settings(
+                        tid, settings, patch, generation, revision
+                    )
+                    if confirmed is not None:
+                        return {**result, "modelSettings": confirmed}
                 except Exception:  # noqa: BLE001 - write acknowledged; read failure must not invite replay
                     return {**result, "settingsPending": True}
+                return {**result, "settingsPending": True}
             return result
         if cmd == "memories":
             return await rpc(

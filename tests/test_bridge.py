@@ -1,11 +1,74 @@
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from websockets.asyncio.server import unix_serve
 from websockets.exceptions import ConnectionClosed
 
 from samaya.codex.adapter import Adapter
+
+
+async def test_user_event_reader_works_while_rpc_workers_are_busy(tmp_path):
+    send_event = asyncio.Event()
+
+    async def daemon(ws):
+        try:
+            async for raw in ws:
+                message = json.loads(raw)
+                if message.get("method") == "initialize":
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "id": message["id"],
+                                "result": {"userAgent": "codex/0.163.0"},
+                            }
+                        )
+                    )
+                elif message.get("method") == "initialized":
+                    await send_event.wait()
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "method": "item/started",
+                                "params": {
+                                    "threadId": "t",
+                                    "turnId": "one",
+                                    "item": {"id": "input", "type": "userMessage"},
+                                },
+                            }
+                        )
+                    )
+        except ConnectionClosed:
+            pass
+
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    worker_busy = asyncio.Event()
+    release_worker = threading.Event()
+
+    def occupy_rpc_worker():
+        loop.call_soon_threadsafe(worker_busy.set)
+        release_worker.wait()
+
+    socket = str(tmp_path / "event-reader.sock")
+    async with unix_serve(daemon, socket):
+        adapter = Adapter(socket)
+        await adapter.start()
+        occupied = loop.run_in_executor(None, occupy_rpc_worker)
+        try:
+            await asyncio.wait_for(worker_busy.wait(), 1)
+            send_event.set()
+            event = await asyncio.wait_for(adapter.event(), 2)
+            assert event["params"]["item"]["id"] == "input"
+            assert isinstance(event["_samayaBridgeAtMs"], (int, float))
+            assert not occupied.done()
+        finally:
+            release_worker.set()
+            send_event.set()
+            await occupied
+            await adapter.close()
 
 
 @pytest.mark.asyncio

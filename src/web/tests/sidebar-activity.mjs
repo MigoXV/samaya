@@ -16,10 +16,24 @@ try {
     (r) => r.thread.cwd !== cwd && !r.thread.parentThreadId,
   );
   inactive.thread.status = { type: "idle" };
-  inactive.turn = null;
+  inactive.confirmedAt = Date.now() / 1000 - 5 * 60;
+  inactive.turn = { id: "ended", status: "completed", items: [] };
+  const syncing = {
+    ...structuredClone(inactive),
+    thread: { ...inactive.thread, id: "syncing" },
+    confirmedAt: null,
+    turn: null,
+  };
+  const failed = {
+    ...structuredClone(inactive),
+    thread: { ...inactive.thread, id: "failed" },
+    turn: { id: "failed-turn", status: "failed", items: [] },
+  };
   state.records = [
     root,
     inactive,
+    syncing,
+    failed,
     {
       ...structuredClone(root),
       thread: { ...root.thread, id: "child", parentThreadId: parentId },
@@ -38,6 +52,13 @@ try {
   const page = await context.newPage();
   const base = process.env.SAMAYA_UI_TEST_URL || "https://127.0.0.1:8765";
   await page.goto(new URL("/?thread=" + inactive.thread.id, base).href);
+  await expect(page.locator(".task-live-status")).toContainText("本轮已结束");
+  await expect(page.locator(".workspace-exceptions")).toContainText(
+    /异常\s*1$/,
+  );
+  await expect(
+    page.locator(".nav-workspace-heading").filter({ hasText: "待确认" }),
+  ).toHaveCount(0);
   const workspace = page.locator(`[data-sidebar-workspace="${cwd}"]`);
   const heading = workspace.locator(".nav-workspace-heading");
   const disclosure = heading.locator("button[aria-expanded]").first();
@@ -166,6 +187,9 @@ try {
   await expect(sidebar).toHaveCSS("border-right-width", "1px");
   await logo.click();
   await expect(page.locator(".task-overview")).toBeVisible();
+  await expect(
+    page.locator(".workspace-metadata").filter({ hasText: "待确认" }),
+  ).toHaveCount(0);
   await expect(sidebar).toBeHidden();
   await page.getByRole("button", { name: "设置与连接" }).click();
   await page.getByLabel("浏览器标题").fill("测试实例");
@@ -185,7 +209,8 @@ try {
   await broadcast();
   await expect(workspace).not.toHaveClass(/workspace-(running|awaiting)/);
   await expect(row).not.toHaveClass(/conversation-(running|awaiting)/);
-  await expect(heading).toContainText("待确认");
+  await expect(heading).not.toContainText("待确认");
+  await expect(page.locator(".connection-notice")).toContainText("连接待恢复");
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,

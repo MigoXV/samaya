@@ -1,0 +1,377 @@
+[
+  {
+    "name": "agent",
+    "description": "查看子任务",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "app",
+    "description": "当前已在浏览器工作台。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "approvals",
+    "description": "权限范围",
+    "kind": "native",
+    "enabled": true,
+    "alias": "permissions"
+  },
+  {
+    "name": "approve",
+    "description": "当前未接入可核验的自动审查拒绝事件；请在原客户端处理。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "apps",
+    "description": "浏览应用",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "archive",
+    "description": "归档任务",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "btw",
+    "description": "临时分支会话",
+    "kind": "native",
+    "enabled": true,
+    "alias": "side"
+  },
+  {
+    "name": "clear",
+    "description": "新建任务",
+    "kind": "ui",
+    "enabled": true,
+    "alias": "new"
+  },
+  {
+    "name": "cloud",
+    "description": "当前工作台连接本地常驻执行环境，没有云执行接口。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "cloud-environment",
+    "description": "没有云环境选择接口。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "compact",
+    "description": "压缩上下文",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "copy",
+    "description": "复制最新回复",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "debug-config",
+    "description": "完整配置诊断可能包含敏感数据，请在原客户端查看。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "delete",
+    "description": "删除任务",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "diff",
+    "description": "工作区差异",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "exit",
+    "description": "关闭浏览器不会停止任务。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "experimental",
+    "description": "不从工作台修改常驻 daemon 的全局实验设置。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "fast",
+    "description": "服务档位",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "feedback",
+    "description": "提交反馈",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "fork",
+    "description": "分支会话",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "goal",
+    "description": "持续目标",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "hooks",
+    "description": "生命周期钩子",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "ide",
+    "description": "浏览器没有连接 IDE 上下文提供器。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "ide-context",
+    "description": "浏览器没有连接 IDE 上下文提供器。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "import",
+    "description": "迁移外部客户端配置不属于当前会话操作。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "init",
+    "description": "生成项目 Agent 说明",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "keymap",
+    "description": "终端键位配置不适用于网页。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "local",
+    "description": "切换工作区",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "logout",
+    "description": "请通过设置页退出 Samaya；不会退出共享 Codex 账号。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "mcp",
+    "description": "MCP 状态与授权",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "memories",
+    "description": "会话记忆",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "mention",
+    "description": "本版未接入文件附件选择；可在正文明确引用工作区路径。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "model",
+    "description": "选择模型",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "new",
+    "description": "新建任务",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "permissions",
+    "description": "权限范围",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "personality",
+    "description": "0.160.0 已弃用该风格切换，不能保证改写现有指令。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "pet",
+    "description": "桌面或终端专属能力。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "pets",
+    "description": "桌面或终端专属能力。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "plan",
+    "description": "计划模式",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "plugins",
+    "description": "已安装插件能力",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "project",
+    "description": "选择工作区",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "ps",
+    "description": "后台进程",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "quit",
+    "description": "关闭浏览器不会停止任务。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "raw",
+    "description": "终端滚屏模式不适用于网页。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "reasoning",
+    "description": "推理强度",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "rename",
+    "description": "重命名任务",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "resume",
+    "description": "切换已有任务",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "review",
+    "description": "原生代码审查",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "sandbox-add-read-dir",
+    "description": "Windows 宿主专属能力。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "setup-default-sandbox",
+    "description": "Windows 宿主专属能力。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "side",
+    "description": "临时分支会话",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "skills",
+    "description": "浏览技能",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "status",
+    "description": "会话配置与用量",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "statusline",
+    "description": "终端状态栏不适用于网页。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "stop",
+    "description": "停止后台命令",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "subagents",
+    "description": "查看子任务",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "task",
+    "description": "Samaya 创建任务必须指定受管工作目录。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "theme",
+    "description": "切换主题",
+    "kind": "ui",
+    "enabled": true
+  },
+  {
+    "name": "title",
+    "description": "终端标题设置不适用于网页。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "usage",
+    "description": "查看账号用量",
+    "kind": "native",
+    "enabled": true
+  },
+  {
+    "name": "vim",
+    "description": "终端编辑模式不适用于网页。",
+    "kind": "unavailable",
+    "enabled": false
+  },
+  {
+    "name": "worktree",
+    "description": "本版支持会话分支；独立 Git worktree 的创建与生命周期未接入。",
+    "kind": "unavailable",
+    "enabled": false
+  }
+]

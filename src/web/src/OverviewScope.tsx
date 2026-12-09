@@ -7,6 +7,7 @@ const overviewStates = [
   ["running", "运行中"],
   ["pending", "待我处理"],
   ["ended", "本轮已结束"],
+  ["failed", "异常"],
   ["issues", "异常与待确认"],
 ] as const;
 

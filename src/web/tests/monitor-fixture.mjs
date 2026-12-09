@@ -256,6 +256,8 @@ export async function install(context, state) {
     if (p === "/api/auth" || p === "/api/login")
       body = { authenticated: true, csrf: "isolated-demo" };
     else if (p === "/api/monitor") body = state;
+    else if (p === "/api/settings/browser-title" && method === "GET")
+      body = { browserTitle: "Samaya" };
     else if (p === "/api/input-catalog")
       body = {
         cwd:

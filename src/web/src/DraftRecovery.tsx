@@ -6,6 +6,8 @@ export type RecoverableDraft = {
   key: string;
   text: string;
   pending: boolean;
+  awaitingDelivery?: boolean;
+  attachments?: number;
 };
 
 export function DraftRecovery({
@@ -88,14 +90,21 @@ export function DraftRecovery({
             <details key={item.key} className="recovery-item">
               <summary>
                 <span className="recovery-state">
-                  {item.pending ? "待确认" : "未发送"}
+                  {item.pending
+                    ? item.awaitingDelivery
+                      ? "等待送达"
+                      : "发送未确认"
+                    : "未发送"}
                 </span>
-                <span className="recovery-preview">{item.text}</span>
+                <span className="recovery-preview">
+                  {item.text || `${item.attachments} 个附件`}
+                </span>
               </summary>
-              <p className="recovery-text">{item.text}</p>
+              {item.text && <p className="recovery-text">{item.text}</p>}
+              {!!item.attachments && <p>{item.attachments} 个附件</p>}
               {item.pending && (
                 <p className="recovery-hint">
-                  发送结果尚未确认，请核对会话后再重发。
+                  重发前，先在对话里核对这条消息是否已收到。
                 </p>
               )}
               <div className="recovery-actions">

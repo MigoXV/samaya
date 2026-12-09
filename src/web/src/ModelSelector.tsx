@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { api } from "./api";
 import type { Receipt } from "./types";
 import { serviceTierLabel } from "./service-tier";
@@ -38,6 +39,7 @@ const standardTier = { id: "default", name: "标准", description: "默认速度
 
 export function ModelSelector({
   tid,
+  initialSettings,
   cwd,
   onDraftChange,
   onPendingChange,
@@ -50,6 +52,7 @@ export function ModelSelector({
   inspectReceipts,
 }: {
   tid?: string;
+  initialSettings?: Promise<ModelSettings>;
   cwd?: string;
   onDraftChange?: (value: ModelSettings["current"]) => void;
   onPendingChange?: (value: boolean) => void;
@@ -77,6 +80,9 @@ export function ModelSelector({
   const [preview, setPreview] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const previousPanelHeight = useRef<number | null>(null);
+  const panelMotion = useRef<Animation | null>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
@@ -99,7 +105,13 @@ export function ModelSelector({
     const known = confirmed.current;
     const unchanged = context === loadContext.current;
     loadContext.current = context;
-    if (disabled || (!tid && !cwd)) return;
+    if (
+      disabled ||
+      pending.current ||
+      (awaitingSync && unchanged) ||
+      (!tid && !cwd)
+    )
+      return;
     // A settings receipt already confirms these values; avoid a second read
     // disabling the slider between consecutive keyboard adjustments.
     if (
@@ -118,12 +130,15 @@ export function ModelSelector({
       readInFlight.current = true;
       setLoading(true);
       try {
-        const result = await api<ModelSettings>(
-          tid
-            ? `/threads/${encodeURIComponent(tid)}/model-settings`
-            : `/model-settings?cwd=${encodeURIComponent(cwd!)}`,
-          { signal: controller.signal },
-        );
+        const result =
+          tid && initialSettings && !known && retry === 0
+            ? await initialSettings
+            : await api<ModelSettings>(
+                tid
+                  ? `/threads/${encodeURIComponent(tid)}/model-settings`
+                  : `/model-settings?cwd=${encodeURIComponent(cwd!)}`,
+                { signal: controller.signal },
+              );
         if (
           !controller.signal.aborted &&
           request === sequence.current &&
@@ -151,7 +166,17 @@ export function ModelSelector({
     };
     void load();
     return () => controller.abort();
-  }, [tid, cwd, model, reasoningEffort, serviceTier, disabled, retry]);
+  }, [
+    tid,
+    cwd,
+    model,
+    reasoningEffort,
+    serviceTier,
+    disabled,
+    retry,
+    awaitingSync,
+    initialSettings,
+  ]);
   useEffect(() => {
     if (!open) return;
     const close = () => {
@@ -175,6 +200,22 @@ export function ModelSelector({
       document.removeEventListener("keydown", escape);
     };
   }, [open]);
+  useLayoutEffect(() => {
+    const element = panel.current;
+    const from = previousPanelHeight.current;
+    previousPanelHeight.current = null;
+    panelMotion.current?.cancel();
+    panelMotion.current = null;
+    if (!element || from === null) return;
+    element.scrollTop = 0;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const to = element.getBoundingClientRect().height;
+    if (Math.abs(from - to) < 1) return;
+    panelMotion.current = element.animate(
+      [{ height: `${from}px` }, { height: `${to}px` }],
+      { duration: 200, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" },
+    );
+  }, [open, view]);
   const current = settings?.current;
   const selected = settings?.models.find((m) => m.model === current?.model);
   const modelLabel =
@@ -187,6 +228,7 @@ export function ModelSelector({
     effort ||
     "选择强度";
   const index = options.findIndex((o) => o.value === effort);
+  const effortFraction = Math.max(0, index) / Math.max(1, options.length - 1);
   const currentTier = current?.serviceTier ?? serviceTier ?? "default";
   const tiers =
     selected?.serviceTiers.filter((tier) => tier.id !== "default") ?? [];
@@ -242,8 +284,15 @@ export function ModelSelector({
                   : !nextTier
                     ? "当前模型仅提供标准速度。"
                     : "";
+  function switchView(next: typeof view) {
+    if (view === next) return;
+    // Start from the visible height if the direction changes mid-transition.
+    previousPanelHeight.current =
+      panel.current?.getBoundingClientRect().height ?? null;
+    setView(next);
+  }
   function focusModelView() {
-    setView("model");
+    switchView("model");
     requestAnimationFrame(() => {
       const selectedOption = root.current?.querySelector<HTMLButtonElement>(
         '[role="menuitemradio"][aria-checked="true"]',
@@ -253,7 +302,7 @@ export function ModelSelector({
     });
   }
   function focusReasoningView() {
-    setView("reasoning");
+    switchView("reasoning");
     requestAnimationFrame(() =>
       root.current
         ?.querySelector<HTMLButtonElement>(".reasoning-model")
@@ -318,7 +367,6 @@ export function ModelSelector({
         setAwaitingSync(true);
         setOpen(true);
         setNotice("设置已提交，等待同步。请重新读取核对，勿重复提交。");
-        setRetry((n) => n + 1);
       }
       if (command === "model") focusReasoningView();
     } catch (e) {
@@ -427,7 +475,7 @@ export function ModelSelector({
             void choose("fast", nextTier.id);
           }}
         >
-          <SpeedIcon tier={currentTier} />
+          <SpeedIcon />
         </button>
         <button
           ref={trigger}
@@ -446,16 +494,15 @@ export function ModelSelector({
             setView("reasoning");
           }}
         >
-          <span className="model-name">{modelLabel}</span>
+          <span className="model-name" key={modelLabel}>
+            {modelLabel}
+          </span>
           <span className="model-effort">
             {options.length === 0 && settings && selected ? "" : effortLabel}
           </span>
-          <span className="model-indicator">
-            {updating ? (
-              <ModelSpinner />
-            ) : (
-              <img src="/figma/model-chevron.svg" alt="" />
-            )}
+          <span className="model-indicator" aria-hidden="true">
+            <img src="/figma/model-chevron.svg" alt="" />
+            <ModelSpinner />
           </span>
         </button>
       </div>
@@ -467,13 +514,14 @@ export function ModelSelector({
       {open && (
         <div
           className={`model-menu ${view === "reasoning" ? "reasoning-menu" : "model-list"}`}
+          ref={panel}
           id={id}
           role="dialog"
           aria-label="模型与推理强度"
           aria-busy={loading || saving}
         >
           {view === "reasoning" ? (
-            <>
+            <div className="model-menu-view" key="reasoning">
               <div className="reasoning-header">
                 <button
                   className="reasoning-model"
@@ -506,14 +554,13 @@ export function ModelSelector({
                 </button>
               </div>
               {options.length > 0 && (
-                <div className="reasoning-slider">
-                  <div
-                    className="effort-progress"
-                    aria-hidden="true"
-                    style={{
-                      width: `calc(12px + ${(Math.max(0, index) / Math.max(1, options.length - 1)) * 100}% - ${(Math.max(0, index) / Math.max(1, options.length - 1)) * 24}px)`,
-                    }}
-                  />
+                <div
+                  className="reasoning-slider"
+                  style={
+                    { "--effort-fraction": effortFraction } as CSSProperties
+                  }
+                >
+                  <div className="effort-progress" aria-hidden="true" />
                   <div className="effort-stops" aria-hidden="true">
                     {options.map((o) => (
                       <span
@@ -577,9 +624,9 @@ export function ModelSelector({
                 !error &&
                 !notice &&
                 fastReason && <p role="status">{fastReason}</p>}
-            </>
+            </div>
           ) : (
-            <>
+            <div className="model-menu-view" key="model">
               <div className="model-list-heading">
                 <button
                   ref={back}
@@ -623,7 +670,7 @@ export function ModelSelector({
               {!loading && settings?.models.length === 0 && (
                 <p>暂无可用模型。</p>
               )}
-            </>
+            </div>
           )}
           {disabled && <p role="status">连接或任务状态暂不允许修改设置。</p>}
           {!saving && notice && <p role="status">{notice}</p>}
@@ -656,9 +703,7 @@ export function ModelSelector({
   );
 }
 
-function SpeedIcon({ tier }: { tier: string }) {
-  const standard = tier === "default";
-  const ultrafast = tier === "ultrafast";
+function SpeedIcon() {
   const lightning = "m12 2.5-7 9h5l-1 6 8-9h-6z";
   return (
     <svg
@@ -666,20 +711,12 @@ function SpeedIcon({ tier }: { tier: string }) {
       width="20"
       height="20"
       viewBox="0 0 22 20"
-      fill={standard ? "none" : "currentColor"}
-      stroke={standard || ultrafast ? "currentColor" : undefined}
-      strokeWidth={ultrafast ? 1.25 : 1.5}
+      fill="currentColor"
+      stroke="currentColor"
       strokeLinejoin="round"
     >
-      {ultrafast && (
-        <path
-          d={lightning}
-          transform="translate(2)"
-          fill="none"
-          strokeOpacity=".8"
-        />
-      )}
-      <path d={lightning} transform={ultrafast ? "translate(-2)" : undefined} />
+      <path className="speed-bolt-rear" d={lightning} fill="none" />
+      <path className="speed-bolt-front" d={lightning} />
     </svg>
   );
 }

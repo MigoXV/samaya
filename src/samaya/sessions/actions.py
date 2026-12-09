@@ -8,9 +8,10 @@ from openai_codex.errors import CodexError, JsonRpcError
 from samaya.codex.connection import Connection
 from samaya.composer.models import draft_settings, validate_selection
 from samaya.config import Settings
+from samaya.input_timing import input_phase
 from samaya.store import Store
 
-from .models import active_turn
+from .models import HISTORY_UNAVAILABLE, active_turn
 from .queries import SessionQueries
 from .titles import SessionTitles
 
@@ -223,78 +224,69 @@ class SessionActions:
             )
             self.queries.fresh_threads.discard((self.connection.connection_id, tid))
             return result
-        if action == "send":
-            await self.queries.join(tid)
-            thread = (
-                (await self.queries.read(tid, latest_only=True))["thread"]
-                if b.get("reconcileLatest")
-                else await self.queries.idle(tid)
-            )
+        if action in ("send", "steer"):
+            strict = action == "send" and not b.get("reconcileLatest")
+
+            async def latest_thread() -> dict:
+                if strict:
+                    return await self.queries.idle(tid)
+                if action == "steer":
+                    return (await self.queries.read(tid))["thread"]
+                return (await self.queries.read(tid, latest_only=True))["thread"]
+
+            if action == "send":
+                with input_phase("subscribe"):
+                    await self.queries.join(tid)
+            with input_phase("read_latest"):
+                thread = await latest_thread()
+            # The native thread can close between notifications and this read.
+            if action == "send" and thread.get("status", {}).get("type") == "notLoaded":
+                self.queries.invalidate_subscription(tid)
+                with input_phase("subscribe_unloaded"):
+                    await self.queries.join(tid)
+                with input_phase("read_resumed"):
+                    thread = await latest_thread()
             self.config.directory(thread["cwd"])
+            if thread.get("historyAvailable") is False:
+                raise ValueError(HISTORY_UNAVAILABLE)
+            current = active_turn(thread)
+            if action == "steer" and (
+                not current or current["id"] != b["expectedTurnId"]
+            ):
+                raise ValueError("当前轮次已变化；追加要求未发送")
             if thread.get("canAcceptDirectInput") is False:
                 raise ValueError("此子智能体不接受直接输入，请返回主会话")
-            latest = thread.get("turns", [])[-1]["id"] if thread.get("turns") else None
-            if not b.get("reconcileLatest") and b.get("expectedTurnId") != latest:
-                raise ValueError("其他客户端已更新会话，请刷新后再发送")
-            self.store.watch(tid)
-            active = active_turn(thread)
-            if active and b.get("reconcileLatest"):
-                return await self.connection.rpc(
-                    "turn/steer",
-                    {
-                        "threadId": tid,
-                        "expectedTurnId": active["id"],
-                        "input": await self.catalog.inputs(
-                            tid,
-                            b.get("text", ""),
-                            b.get("references", []),
-                            b.get("expectedCwd"),
-                            b.get("images", []),
-                            b.get("files", []),
-                        ),
-                    },
+            if action == "send":
+                turns = thread.get("turns") or []
+                if strict and b.get("expectedTurnId") != (
+                    turns[-1]["id"] if turns else None
+                ):
+                    raise ValueError("其他客户端已更新会话，请刷新后再发送")
+                self.store.watch(tid)
+            with input_phase("prepare_input"):
+                inputs = await self.catalog.inputs(
+                    tid,
+                    b.get("text", ""),
+                    b.get("references", []),
+                    b.get("expectedCwd"),
+                    b.get("images", []),
+                    b.get("files", []),
                 )
-            result = await self.connection.rpc(
-                "turn/start",
-                {
-                    "threadId": tid,
-                    "input": await self.catalog.inputs(
-                        tid,
-                        b.get("text", ""),
-                        b.get("references", []),
-                        b.get("expectedCwd"),
-                        b.get("images", []),
-                        b.get("files", []),
-                    ),
-                },
-            )
+            input_params = {"threadId": tid, "input": inputs}
+            if "clientUserMessageId" in b:
+                input_params["clientUserMessageId"] = b["clientUserMessageId"]
+            if current and not strict:
+                with input_phase("turn/steer"):
+                    return await self.connection.rpc(
+                        "turn/steer",
+                        {**input_params, "expectedTurnId": current["id"]},
+                    )
+            with input_phase("turn/start"):
+                result = await self.connection.rpc("turn/start", input_params)
             self.queries.fresh_threads.discard((self.connection.connection_id, tid))
             if self.titles and (result.get("turn") or {}).get("id"):
                 self.titles.enqueue(thread, b.get("text") or "")
             return result
-        if action == "steer":
-            thread = (await self.queries.read(tid))["thread"]
-            self.config.directory(thread["cwd"])
-            current = active_turn(thread)
-            if not current or current["id"] != b["expectedTurnId"]:
-                raise ValueError("当前轮次已变化；追加要求未发送")
-            if thread.get("canAcceptDirectInput") is False:
-                raise ValueError("此子智能体不接受直接输入")
-            return await self.connection.rpc(
-                "turn/steer",
-                {
-                    "threadId": tid,
-                    "expectedTurnId": current["id"],
-                    "input": await self.catalog.inputs(
-                        tid,
-                        b.get("text", ""),
-                        b.get("references", []),
-                        b.get("expectedCwd"),
-                        b.get("images", []),
-                        b.get("files", []),
-                    ),
-                },
-            )
         if action == "interrupt":
             thread = (await self.queries.read(tid))["thread"]
             current = active_turn(thread)

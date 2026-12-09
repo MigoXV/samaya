@@ -101,21 +101,26 @@ try {
   await page.goto(process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8765");
   await expect(page.locator(".monitor-nav .theme-control")).toHaveCount(0);
   await page.getByRole("button", { name: "设置与连接", exact: true }).click();
-  const logo = page.locator(".monitor-brand img");
-  await expect(logo).toHaveAttribute("src", "/figma/samaya-symbol-abyssus.svg");
-  await expect(logo).toHaveCSS("background-color", "rgb(17, 24, 32)");
+  const logo = page.locator(".monitor-brand-mark");
+  await expect(logo).toHaveCSS("width", "24px");
+  await expect(logo).toHaveCSS("height", "24px");
   await expect(logo).toHaveCSS("border-radius", "3px");
+  expect(
+    await logo.evaluate((el) => getComputedStyle(el, "::before").maskImage),
+  ).toContain("/figma/samaya-symbol.svg?v=4");
+  const faviconPath = "/favicon.svg?v=4";
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute(
     "href",
-    "/favicon.svg?v=3",
+    faviconPath,
   );
-  expect(
-    await logo.evaluate((el) => ({
-      loaded: el.complete && el.naturalWidth > 0,
-      width: el.getBoundingClientRect().width,
-      natural: el.naturalWidth,
-    })),
-  ).toEqual({ loaded: true, width: 24, natural: 24 });
+  const icon = await context.newPage();
+  await icon.emulateMedia({ colorScheme: "light" });
+  await icon.goto(new URL(faviconPath, page.url()).href);
+  const glyph = icon.locator("svg path");
+  await expect(glyph).toHaveCSS("fill", "rgb(37, 42, 42)");
+  await icon.emulateMedia({ colorScheme: "dark" });
+  await expect(glyph).toHaveCSS("fill", "rgb(231, 238, 244)");
+  await icon.close();
   const settings = page.locator(".settings-scroll");
   const field = page.getByRole("textbox", { name: "浏览器标题", exact: true });
   await page.setViewportSize({ width: 1440, height: 530 });
@@ -155,12 +160,14 @@ try {
   await page.getByRole("button", { name: "苍渊", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "abyssus");
   await expect(logo).toHaveCSS("background-color", "rgb(17, 24, 32)");
+  await expect(logo).toHaveCSS("color", "rgb(231, 238, 244)");
   await page.reload();
   await expect(
     page.getByRole("button", { name: "苍渊 ✓", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "白垣", exact: true }).click();
-  await expect(logo).toHaveCSS("background-color", "rgb(17, 24, 32)");
+  await expect(logo).toHaveCSS("background-color", "rgb(37, 42, 42)");
+  await expect(logo).toHaveCSS("color", "rgb(248, 247, 242)");
   await expect
     .poll(() =>
       page

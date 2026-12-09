@@ -245,11 +245,10 @@ export function WorkspaceNavigation({
             (a, b) =>
               orderAt(b) - orderAt(a) || a.thread.id.localeCompare(b.thread.id),
           );
-        const count = [...(activity.get(cwd)?.running ?? [])].filter(
+        const count = [...(activity.get(cwd) ?? [])].filter(
             (id) => !waiting.has(id),
           ).length,
-          hasWaiting = tasks.some((r) => waiting.has(r.thread.id)),
-          uncertain = activity.get(cwd)?.uncertain.size || 0;
+          hasWaiting = tasks.some((r) => waiting.has(r.thread.id));
         const limit = limits[cwd] || 10;
         return (
           <section
@@ -286,11 +285,7 @@ export function WorkspaceNavigation({
                     </span>
                   ) : hasWaiting ? (
                     status(cwd)
-                  ) : uncertain ? (
-                    "待确认"
-                  ) : (
-                    status(cwd).replace("运行中", "")
-                  )}
+                  ) : null}
                 </small>
               </button>
               <WorkspaceMenu
@@ -316,7 +311,7 @@ export function WorkspaceNavigation({
                       "nav-conversation-row " +
                       (waiting.has(r.thread.id)
                         ? "conversation-awaiting"
-                        : activity.get(cwd)?.running.has(r.thread.id)
+                        : activity.get(cwd)?.has(r.thread.id)
                           ? "conversation-running"
                           : "")
                     }
@@ -376,7 +371,7 @@ export function WorkspaceNavigation({
                           {threadTitle(r.thread)}
                         </span>
                         {(waiting.has(r.thread.id) ||
-                          activity.get(cwd)?.running.has(r.thread.id)) && (
+                          activity.get(cwd)?.has(r.thread.id)) && (
                           <small className="nav-conversation-status">
                             {waiting.has(r.thread.id) ? (
                               "待处理"

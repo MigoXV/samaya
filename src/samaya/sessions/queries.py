@@ -1,18 +1,22 @@
 """Native session/history queries and explicit subscription restoration."""
 
+import asyncio
 import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 
 from openai_codex.errors import JsonRpcError
 from openai_codex.generated.v2_all import ThreadSortKey, ThreadSourceKind
 
+from samaya.cache import ReadCache
 from samaya.codex.connection import Connection
 from samaya.decisions.service import Decisions
+from samaya.signals import ChangeSignal
 from samaya.store import Store
 
-from .models import HISTORY_UNAVAILABLE, active_turn, normalize
+from .models import HISTORY_UNAVAILABLE, active_turn, is_guardian_thread, normalize
 
 logger = logging.getLogger(__name__)
 
@@ -33,13 +37,62 @@ class SessionQueries:
         self.unavailable_history: dict[tuple[str, str], float] = {}
         self.fresh_threads: set[tuple[str, str]] = set()
         self.setting_snapshots: dict[str, tuple[str, int, dict]] = {}
+        self.model_setting_events: dict[str, tuple[str, int, dict]] = {}
+        self.setting_changed = ChangeSignal()
         self.settings_revision = 0
+        self.open_reads = ReadCache(ttl=0)
+        self.join_reads = ReadCache(ttl=0)
+        self.join_generation: str | None = None
+        self.joined: set[str] = set()
+        self.join_versions: dict[str, int] = {}
+        self.guardian_threads: set[str] = set()
+
+    def observe_guardian_thread(self, thread: dict) -> bool:
+        tid = thread.get("id")
+        if is_guardian_thread(thread):
+            if tid:
+                self.guardian_threads.add(tid)
+            return True
+        return tid in self.guardian_threads
+
+    def _subscription_generation(self) -> str:
+        generation = self.connection.connection_id
+        if self.join_generation != generation:
+            self.join_generation = generation
+            self.joined.clear()
+            self.join_versions.clear()
+            self.join_reads.invalidate()
+        return generation
+
+    def invalidate_subscription(self, tid: str) -> None:
+        self._subscription_generation()
+        self.joined.discard(tid)
+        self.join_versions[tid] = self.join_versions.get(tid, 0) + 1
+
+    async def latest_for_open(self, tid: str) -> dict:
+        if self.connection.state != "connected":
+            try:
+                await asyncio.wait_for(self.connection.ready.wait(), 1.5)
+            except asyncio.TimeoutError:
+                raise ConnectionError("Codex 尚未就绪，请等待同步") from None
+        generation = self.connection.connection_id
+        result = await self.open_reads.get(
+            (generation, tid),
+            lambda: self.read(tid, latest_only=True),
+        )
+        if (
+            self.connection.connection_id != generation
+            or self.connection.state != "connected"
+        ):
+            raise ConnectionError("Codex 连接已变化，请等待同步")
+        return {**result, "generation": generation}
 
     def created(self, result: dict) -> None:
         """A started thread is already subscribed; resume only persisted sessions."""
         tid = result["thread"]["id"]
-        generation = self.connection.connection_id
+        generation = self._subscription_generation()
         self.fresh_threads.add((generation, tid))
+        self.joined.add(tid)
         self.setting_snapshots[tid] = (
             generation,
             self.settings_revision,
@@ -68,6 +121,19 @@ class SessionQueries:
         return True
 
     def observe_settings(self, event: dict) -> None:
+        if event.get("method") in (
+            "thread/closed",
+            "thread/archived",
+            "thread/deleted",
+            "thread/status/changed",
+        ):
+            params = event.get("params") or {}
+            tid = params.get("threadId")
+            if tid and (
+                event["method"] != "thread/status/changed"
+                or (params.get("status") or {}).get("type") == "notLoaded"
+            ):
+                self.invalidate_subscription(tid)
         if event.get("method") in ("turn/started", "turn/completed", "thread/started"):
             params = event.get("params", {})
             tid = params.get("threadId") or params.get("thread", {}).get("id")
@@ -81,7 +147,8 @@ class SessionQueries:
         params = event["params"]
         settings = params.get("threadSettings", {})
         self.settings_revision += 1
-        self.setting_snapshots[params["threadId"]] = (
+        tid = params["threadId"]
+        self.setting_snapshots[tid] = (
             self.connection.connection_id,
             self.settings_revision,
             {
@@ -95,14 +162,60 @@ class SessionQueries:
                 "sandbox": settings.get("sandbox"),
             },
         )
+        self.model_setting_events[tid] = (
+            self.connection.connection_id,
+            self.settings_revision,
+            {
+                key: settings[native]
+                for key, native in (
+                    ("model", "model"),
+                    ("reasoningEffort", "effort"),
+                    ("serviceTier", "serviceTier"),
+                )
+                if native in settings
+            },
+        )
+        self.setting_changed.notify()
 
-    async def settings(self, tid: str, refresh: bool = False) -> dict:
+    async def wait_model_settings(
+        self,
+        tid: str,
+        generation: str,
+        after: int,
+        matches: Callable[[dict], bool],
+    ) -> dict | None:
+        async def observe():
+            while self.connection.connection_id == generation:
+                wake = self.setting_changed.event
+                latest = self.model_setting_events.get(tid)
+                if (
+                    latest
+                    and latest[0] == generation
+                    and latest[1] > after
+                    and matches(latest[2])
+                ):
+                    return latest[2]
+                await wake.wait()
+            return None
+
+        try:
+            return await asyncio.wait_for(observe(), 0.15)
+        except asyncio.TimeoutError:
+            return None
+
+    async def settings(
+        self, tid: str, refresh: bool = False, *, prefer_fresh_cache: bool = True
+    ) -> dict:
         generation = self.connection.connection_id
         cached = self.setting_snapshots.get(tid)
         if (
             cached
             and cached[0] == generation
-            and (not refresh or (generation, tid) in self.fresh_threads)
+            and (
+                not refresh
+                or prefer_fresh_cache
+                and (generation, tid) in self.fresh_threads
+            )
         ):
             return dict(cached[2])
         revision = self.settings_revision
@@ -166,6 +279,26 @@ class SessionQueries:
         data = result.model_dump(mode="json", by_alias=True)
         data["data"] = [normalize({**t, "archived": archived}) for t in data["data"]]
         return data
+
+    async def visible_threads(
+        self,
+        archived: bool = False,
+        cursor: str | None = None,
+        cwd: str | None = None,
+    ) -> dict:
+        seen = {cursor}
+        while True:
+            page = await self.threads(archived=archived, cursor=cursor, cwd=cwd)
+            rows = page["data"]
+            visible = [row for row in rows if not self.observe_guardian_thread(row)]
+            next_cursor = page.get("nextCursor")
+            if visible or not rows or not next_cursor:
+                return {**page, "data": visible}
+            # A native page may contain only approval records.
+            if next_cursor in seen:
+                raise ValueError("会话目录游标未推进，请刷新重试")
+            seen.add(next_cursor)
+            cursor = next_cursor
 
     async def turns(
         self,
@@ -318,14 +451,32 @@ class SessionQueries:
         }
 
     async def join(self, tid: str) -> None:
-        if (self.connection.connection_id, tid) in self.fresh_threads:
-            thread = (await self.read(tid, include_turns=False))["thread"]
-            if self.is_fresh(thread):
-                return
+        generation = self._subscription_generation()
+        if tid in self.joined:
+            return
+        version = self.join_versions.get(tid, 0)
+
+        async def subscribe() -> None:
+            subscribed = await self._resume_subscription(tid)
+            if (
+                subscribed
+                and self.connection.connection_id == generation
+                and self.join_versions.get(tid, 0) == version
+            ):
+                self.joined.add(tid)
+
+        await self.join_reads.get((generation, tid, version), subscribe)
+        if self.connection.connection_id != generation:
+            raise ConnectionError("Codex 连接已变化，请等待同步")
+        if self.join_versions.get(tid, 0) != version:
+            raise ValueError("会话订阅已变化，请重试")
+
+    async def _resume_subscription(self, tid: str) -> bool:
         try:
             await self.connection.rpc(
                 "thread/resume", {"threadId": tid, "excludeTurns": True}
             )
+            return True
         except JsonRpcError as exc:
             # 0.160.0 creates paginated threads before their first rollout exists.
             if not missing_rollout(exc):
@@ -337,6 +488,7 @@ class SessionQueries:
             )["thread"]
             if thread.get("preview") or thread.get("status", {}).get("type") != "idle":
                 raise
+            return False
 
     async def read(
         self,

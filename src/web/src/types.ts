@@ -28,6 +28,13 @@ export type Turn = {
   completedAt?: number | null;
   error?: { message: string };
 };
+export type TurnActivity = {
+  threadId: string;
+  turn: Pick<Turn, "id" | "status">;
+  cursor: number;
+  generation?: string;
+  started: boolean;
+};
 export type Thread = {
   id: string;
   name?: string;
@@ -100,7 +107,7 @@ export type Status = {
 export type Receipt = {
   operationId: string;
   state: "pending" | "succeeded" | "failed" | "uncertain";
-  result?: Record<string, unknown>;
+  result?: Record<string, unknown> | null;
 };
 export type Preview = {
   digest: string;

@@ -112,10 +112,12 @@ async def test_uploaded_files_reach_native_inputs(tmp_path, action):
         "files": [{"id": m["id"]}],
         "expectedCwd": str(tmp_path),
         "expectedTurnId": "turn",
+        "clientUserMessageId": "same-operation",
     }
     await actions.execute(action, body)
     method, params = connection.rpc.call_args.args
     assert method == "turn/" + ("start" if action == "send" else "steer")
+    assert params["clientUserMessageId"] == "same-operation"
     assert (
         params["input"][0]["type"] == "text"
         and "notes.txt" in params["input"][0]["text"]

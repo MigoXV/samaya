@@ -12,6 +12,8 @@ import sys
 
 from websockets.asyncio.client import unix_connect
 
+from samaya.input_timing import is_user_message_start, wall_ms
+
 
 async def run(socket: str) -> None:
     reader = asyncio.StreamReader(limit=32 * 1024 * 1024)
@@ -55,12 +57,15 @@ async def run(socket: str) -> None:
 
         async def downstream() -> None:
             async for raw in ws:
+                received_at = wall_ms()
                 message = json.loads(raw)
                 if message.get("method") == "serverRequest/resolved":
                     pending.discard(
                         json.dumps(message.get("params", {}).get("requestId"))
                     )
                 if "method" in message:
+                    if is_user_message_start(message):
+                        message["_samayaBridgeAtMs"] = received_at
                     if "id" in message:
                         pending.add(json.dumps(message["id"]))
                     emit({"method": "samaya/event", "params": message})

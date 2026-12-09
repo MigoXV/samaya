@@ -1,10 +1,11 @@
 """HTTP endpoints; native Codex protocol stays behind services."""
 
+import gzip
 import json
 import time
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from openai_codex.errors import JsonRpcError
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -17,6 +18,7 @@ from samaya.composer.models import draft_settings
 from samaya.config import Settings
 from samaya.runtime import Runtime
 
+from .assets import accepts_gzip
 from .downloads import download_response
 
 
@@ -71,10 +73,15 @@ def register_routes(application: FastAPI, config: Settings) -> None:
 
     @application.get("/api/input-catalog")
     async def input_catalog(
-        threadId: str | None = None, cwd: str | None = None, refresh: bool = False
+        threadId: str | None = None,
+        cwd: str | None = None,
+        refresh: bool = False,
+        includeApps: bool = True,
     ):
         return {
-            **await service().catalog.discover(threadId, cwd, refresh),
+            **await service().catalog.discover(
+                threadId, cwd, refresh, include_apps=includeApps
+            ),
             "commands": registry(),
         }
 
@@ -84,7 +91,16 @@ def register_routes(application: FastAPI, config: Settings) -> None:
 
     @application.get("/api/threads/{tid}/model-settings")
     async def model_settings(tid: str):
-        return await service().commands.model_settings(tid, refresh=True)
+        runtime = service()
+        thread = (await runtime.sessions.latest_for_open(tid))["thread"]
+        return await runtime.commands.model_settings(tid, refresh=True, thread=thread)
+
+    @application.get("/api/threads/{tid}/bootstrap")
+    async def thread_bootstrap(tid: str):
+        result = await service().monitor.bootstrap(tid)
+        if result is None:
+            raise HTTPException(404, "会话已归档或不可用")
+        return result
 
     @application.get("/api/model-settings")
     async def workspace_model_settings(cwd: str):
@@ -161,10 +177,22 @@ def register_routes(application: FastAPI, config: Settings) -> None:
             raise HTTPException(403, "没有权限读取目录")
 
     @application.get("/api/monitor")
-    async def monitor():
+    async def monitor(request: Request):
         # Projection already contains JSON-native values; avoid a second recursive
         # FastAPI conversion of every record on the event-loop thread.
-        return JSONResponse(service().monitor.snapshot())
+        response = JSONResponse(
+            service().monitor.snapshot(), headers={"Vary": "Accept-Encoding"}
+        )
+        if len(response.body) < 1024 or not accepts_gzip(
+            request.headers.get("Accept-Encoding", "")
+        ):
+            return response
+        compressed = await run_in_threadpool(gzip.compress, response.body, 3)
+        return Response(
+            compressed,
+            media_type=response.media_type,
+            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        )
 
     @application.get("/api/threads/{tid}/latest-plan")
     async def latest_plan(tid: str):
@@ -174,7 +202,11 @@ def register_routes(application: FastAPI, config: Settings) -> None:
     async def turns(
         tid: str, cursor: str | None = None, limit: int = Query(20, ge=1, le=100)
     ):
-        return await service().sessions.turns(tid, cursor, limit)
+        runtime = service()
+        result = await runtime.sessions.turns(tid, cursor, limit)
+        if cursor is None and result.get("historyAvailable") is not False:
+            runtime.monitor.prioritize_unconfirmed(tid)
+        return result
 
     @application.get("/api/threads/{tid}/turns/{turn_id}/items")
     async def turn_items(
@@ -197,7 +229,7 @@ def register_routes(application: FastAPI, config: Settings) -> None:
     ):
         if not cwd.strip():
             raise HTTPException(422, "必须指定工作区目录")
-        return await service().sessions.threads(
+        return await service().sessions.visible_threads(
             archived=archived, cursor=cursor, cwd=cwd
         )
 
@@ -207,7 +239,14 @@ def register_routes(application: FastAPI, config: Settings) -> None:
 
     @application.get("/api/threads/{tid}/children")
     async def children(tid: str):
-        return {"data": await service().sessions.children(tid)}
+        queries = service().sessions
+        return {
+            "data": [
+                thread
+                for thread in await queries.children(tid)
+                if not queries.observe_guardian_thread(thread)
+            ]
+        }
 
     @application.get("/api/threads/{tid}/terminals")
     async def terminals(tid: str):
@@ -241,8 +280,17 @@ def register_routes(application: FastAPI, config: Settings) -> None:
         if len(json.dumps(envelope)) > 200000:
             raise HTTPException(413, "请求过大")
         if "respond-async" in request.headers.get("prefer", ""):
+            quick_settings = body.action == "command" and body.body.get("command") in (
+                "model",
+                "reasoning",
+                "fast",
+            )
             receipt = await service().operations.execute(
-                body.operationId, body.action, body.body, wait=False
+                body.operationId,
+                body.action,
+                body.body,
+                wait=False,
+                grace=0.075 if quick_settings else 0,
             )
             return JSONResponse(
                 receipt, status_code=202 if receipt["state"] == "pending" else 200

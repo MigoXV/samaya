@@ -5,12 +5,14 @@ Execution status remains authoritative in app-server, never in this database.
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import json
 import os
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 
@@ -32,11 +34,18 @@ class Store:
         self.db.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, fingerprint TEXT, state TEXT, result TEXT, created REAL);
+        CREATE TABLE IF NOT EXISTS input_operations(
+            operation_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, action TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS plan_executions(
             thread_id TEXT, turn_id TEXT, item_id TEXT, operation_id TEXT NOT NULL,
             PRIMARY KEY(thread_id, turn_id, item_id)
         );
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT, created REAL);
+        CREATE TABLE IF NOT EXISTS event_turns(
+            id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, started INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS event_turn_scope ON event_turns(thread_id, turn_id, id);
         CREATE TABLE IF NOT EXISTS thread_order(thread_id TEXT PRIMARY KEY, ordered_at REAL);
         CREATE TABLE IF NOT EXISTS ordering_turns(thread_id TEXT, turn_id TEXT, PRIMARY KEY(thread_id,turn_id));
         CREATE TABLE IF NOT EXISTS thread_activity(thread_id TEXT PRIMARY KEY, event_id INTEGER, observed REAL);
@@ -45,6 +54,15 @@ class Store:
         CREATE TABLE IF NOT EXISTS token_usage(thread_id TEXT PRIMARY KEY, payload TEXT, observed REAL);
         CREATE TABLE IF NOT EXISTS instance_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+        self.db.execute(
+            "INSERT OR IGNORE INTO instance_settings VALUES ('event_turn_index_from', ?)",
+            (str(self.cursor() + 1),),
+        )
+        self.event_turn_index_from = int(
+            self.db.execute(
+                "SELECT value FROM instance_settings WHERE key='event_turn_index_from'"
+            ).fetchone()[0]
+        )
         self.db.execute("UPDATE operations SET state='uncertain' WHERE state='pending'")
         self.db.commit()
 
@@ -62,7 +80,9 @@ class Store:
                 (title,),
             )
 
-    def reserve(self, key: str, body: dict) -> tuple[bool, dict]:
+    def reserve(
+        self, key: str, body: dict, *, input_target: tuple[str, str] | None = None
+    ) -> tuple[bool, dict]:
         fingerprint = hashlib.sha256(
             json.dumps(body, sort_keys=True).encode()
         ).hexdigest()
@@ -77,20 +97,48 @@ class Store:
                 "state": row[1],
                 "result": json.loads(row[2]) if row[2] else None,
             }
-        self.db.execute(
-            "INSERT INTO operations VALUES(?,?,?,?,?)",
-            (key, fingerprint, "pending", None, time.time()),
-        )
-        self.db.commit()
+        with self.db:
+            self.db.execute(
+                "INSERT INTO operations VALUES(?,?,?,?,?)",
+                (key, fingerprint, "pending", None, time.time()),
+            )
+            if input_target:
+                self.db.execute(
+                    "INSERT INTO input_operations VALUES(?,?,?)", (key, *input_target)
+                )
         return True, {}
 
     def finish(self, key: str, state: str, result: dict) -> dict:
-        self.db.execute(
-            "UPDATE operations SET state=?,result=? WHERE id=?",
-            (state, json.dumps(result), key),
-        )
-        self.db.commit()
+        with self.db:
+            updated = self.db.execute(
+                "UPDATE operations SET state=?,result=? WHERE id=? "
+                "AND (state!='succeeded' OR ?='succeeded')",
+                (state, json.dumps(result), key, state),
+            )
+            if state in ("succeeded", "failed"):
+                self.db.execute(
+                    "DELETE FROM input_operations WHERE operation_id=?", (key,)
+                )
+        if not updated.rowcount and (previous := self.receipt(key)) is not None:
+            return previous
         return {"operationId": key, "state": state, "result": result}
+
+    def confirm_input(
+        self, key: str, tid: str, turn_id: str, item_id: str
+    ) -> dict | None:
+        row = self.db.execute(
+            "SELECT action FROM input_operations WHERE operation_id=? AND thread_id=?",
+            (key, tid),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            **self.finish(
+                key, "succeeded", {"turnId": turn_id, "userMessageId": item_id}
+            ),
+            "threadId": tid,
+            "action": row[0],
+        }
 
     def receipt(self, key: str) -> dict | None:
         row = self.db.execute(
@@ -155,21 +203,30 @@ class Store:
             (json.dumps(payload), time.time()),
         )
         seq = cursor.lastrowid or 0
+        params = payload.get("params") or {}
+        thread_id = params.get("threadId")
+        turn_id = params.get("turnId") or (params.get("turn") or {}).get("id")
+        if thread_id and turn_id:
+            self.db.execute(
+                "INSERT INTO event_turns VALUES (?, ?, ?, ?)",
+                (seq, thread_id, turn_id, payload.get("method") == "turn/started"),
+            )
         if activity_thread:
             self.db.execute(
                 "INSERT OR REPLACE INTO thread_activity VALUES(?,?,?)",
                 (activity_thread, seq, time.time()),
             )
         self.db.execute("DELETE FROM events WHERE id < ?", (seq - 10000,))
+        self.db.execute("DELETE FROM event_turns WHERE id < ?", (seq - 10000,))
         self.db.commit()
         return seq
 
     def events(self, after: int) -> list[dict]:
         return [
-            {"id": row[0], "data": json.loads(row[1])}
+            {"id": row[0], "data": json.loads(row[1]), "created": row[2]}
             for row in self.db.execute(
                 "SELECT id, CASE WHEN substr(payload,1,100) LIKE ? "
-                'THEN \'{"method":"samaya/catalogChanged","params":{}}\' ELSE payload END '
+                'THEN \'{"method":"samaya/catalogChanged","params":{}}\' ELSE payload END, created '
                 "FROM events WHERE id>? ORDER BY id LIMIT 500",
                 ('%"method": "app/list/updated"%', after),
             )
@@ -177,6 +234,45 @@ class Store:
 
     def event_floor(self) -> int:
         return self.db.execute("SELECT COALESCE(MIN(id),0) FROM events").fetchone()[0]
+
+    async def first_turn_event(
+        self, thread_id: str, turn_id: str, head: int
+    ) -> int | None:
+        first, started = self.db.execute(
+            "SELECT min(id), max(started) FROM event_turns "
+            "WHERE thread_id=? AND turn_id=? AND id<=?",
+            (thread_id, turn_id, head),
+        ).fetchone()
+        if started or self.event_floor() >= self.event_turn_index_from:
+            return first
+        legacy = await asyncio.to_thread(
+            self._legacy_turn_event, thread_id, turn_id, head
+        )
+        return legacy if legacy is not None else first
+
+    def _legacy_turn_event(self, thread_id: str, turn_id: str, head: int) -> int | None:
+        # Existing replay data can include large tool output. Keep the one-time
+        # compatibility scan off the web loop and outside the indexed range.
+        with closing(
+            sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            row = db.execute(
+                """
+                SELECT id FROM events
+                WHERE id <= ? AND instr(payload, ?) > 0
+                  AND json_extract(payload, '$.params.threadId') = ?
+                  AND coalesce(json_extract(payload, '$.params.turnId'),
+                               json_extract(payload, '$.params.turn.id')) = ?
+                ORDER BY id LIMIT 1
+                """,
+                (
+                    min(head, self.event_turn_index_from - 1),
+                    turn_id,
+                    thread_id,
+                    turn_id,
+                ),
+            ).fetchone()
+        return row[0] if row else None
 
     def compact_catalog_events(self, limit: int = 20) -> bool:
         """Bounded upgrade of disposable replay data, preserving cursor identities."""
