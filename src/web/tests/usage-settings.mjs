@@ -161,6 +161,7 @@ try {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "abyssus");
   await expect(logo).toHaveCSS("background-color", "rgb(17, 24, 32)");
   await expect(logo).toHaveCSS("color", "rgb(231, 238, 244)");
+  await expect(logo).toHaveCSS("box-shadow", "none");
   await page.reload();
   await expect(
     page.getByRole("button", { name: "苍渊 ✓", exact: true }),

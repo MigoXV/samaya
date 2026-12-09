@@ -69,7 +69,6 @@
 [data-theme="abyssus"] .monitor-brand-mark {
   color: var(--text-primary);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 .monitor-nav-items,
 .nav-projects,
