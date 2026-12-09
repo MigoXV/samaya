@@ -1,6 +1,7 @@
 """Composition and lifecycle only; business operations belong to their services."""
 
 import asyncio
+import logging
 
 from samaya.codex.connection import Connection
 from samaya.codex.title_generation import is_title_thread
@@ -9,6 +10,7 @@ from samaya.composer.commands import CommandService
 from samaya.config import Settings
 from samaya.decisions import mcp
 from samaya.decisions.service import Decisions
+from samaya.input_timing import elapsed_ms, is_user_message_start, wall_ms
 from samaya.monitoring.activity import activity_thread
 from samaya.monitoring.service import Monitor
 from samaya.operations import Operations
@@ -17,6 +19,8 @@ from samaya.sessions.queries import SessionQueries
 from samaya.sessions.titles import SessionTitles
 from samaya.signals import ChangeSignal
 from samaya.store import Store
+
+logger = logging.getLogger(__name__)
 
 
 class Runtime:
@@ -85,12 +89,20 @@ class Runtime:
             del self.hidden_title_threads[next(iter(self.hidden_title_threads))]
 
     async def receive(self, event: dict) -> None:
+        bridge_at = event.pop("_samayaBridgeAtMs", None)
+        received_at = wall_ms() if is_user_message_start(event) else None
         method, params = event.get("method"), event.get("params", {})
         thread = params.get("thread") or {}
         tid = params.get("threadId") or thread.get("id")
         if tid and is_title_thread(thread):
             self.hide_title_thread(tid)
         if tid in self.hidden_title_threads:
+            return
+        if thread:
+            self.sessions.observe_guardian_thread(thread)
+        if tid in self.sessions.guardian_threads:
+            self.monitor.discard_guardian_thread(tid)
+            self.decisions.observe(event)
             return
         if tid and (
             method in ("thread/archived", "thread/deleted")
@@ -105,7 +117,9 @@ class Runtime:
         self.decisions.observe(event)
         if event.get("method") == "samaya/connection":
             event = {**event, "params": self.status()}
-        await self.publish(event)
+        await self.publish(event, bridge_at=bridge_at, received_at=received_at)
+        if method in ("item/started", "item/completed"):
+            await self.operations.observe_input(params)
 
     async def dispatch(self, action: str, body: dict) -> dict:
         if action == "command":
@@ -114,7 +128,13 @@ class Runtime:
             return await self.decisions.respond(body)
         return await self.actions.execute(action, body)
 
-    async def publish(self, event: dict) -> None:
+    async def publish(
+        self,
+        event: dict,
+        *,
+        bridge_at: float | None = None,
+        received_at: float | None = None,
+    ) -> None:
         self.monitor.event(event)
         active_thread = activity_thread(event)
         if event.get("method") == "turn/diff/updated":
@@ -135,3 +155,17 @@ class Runtime:
         if active_thread:
             self.monitor.activity(active_thread, seq)
         self.changed.notify()
+        if received_at is not None:
+            params = event["params"]
+            logger.info(
+                "input event seq=%s thread=%s turn=%s item=%s "
+                "native_emit_ms=%s native_to_bridge_ms=%s bridge_to_receive_ms=%s receive_to_journal_ms=%s",
+                seq,
+                params.get("threadId"),
+                params.get("turnId"),
+                params["item"].get("id"),
+                elapsed_ms(params.get("startedAtMs"), event.get("emittedAtMs")),
+                elapsed_ms(event.get("emittedAtMs"), bridge_at),
+                elapsed_ms(bridge_at, received_at),
+                elapsed_ms(received_at, wall_ms()),
+            )

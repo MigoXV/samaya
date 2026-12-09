@@ -31,6 +31,7 @@ assert.deepEqual(slashInput("/rename 新名称"), {
 });
 
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
+let releaseCatalog;
 try {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
@@ -40,6 +41,11 @@ try {
   const { calls } = await install(context, state);
   let failure = false;
   let contextRequests = 0;
+  const catalogRequests = [];
+  const catalogGate = new Promise((resolve) => {
+    releaseCatalog = resolve;
+  });
+  let failCatalog = false;
   await context.route("**/command-context?*", async (route) => {
     if (new URL(route.request().url()).searchParams.get("command") !== "fork")
       return route.fallback();
@@ -54,8 +60,12 @@ try {
       },
     });
   });
-  await context.route("**/api/input-catalog?*", (route) => {
+  await context.route("**/api/input-catalog?*", async (route) => {
     const u = new URL(route.request().url());
+    catalogRequests.push(u.searchParams.get("includeApps"));
+    await catalogGate;
+    if (failCatalog && u.searchParams.has("refresh"))
+      return route.fulfill({ status: 503, json: { detail: "目录读取失败" } });
     const cwd =
       state.records.find((r) => r.thread.id === u.searchParams.get("threadId"))
         ?.thread.cwd || u.searchParams.get("cwd");
@@ -71,7 +81,7 @@ try {
             enabled: true,
           },
         ],
-        prompts: [],
+        prompts: [{ name: "check", text: "核对 $1 与 $2" }],
         errors: [],
       },
     });
@@ -111,6 +121,39 @@ try {
     name: "补充当前任务",
     exact: true,
   });
+  const menu = page.getByRole("listbox", { name: "命令与技能" });
+  await input.fill("/f");
+  await expect(menu.getByRole("option", { name: /\/fork/ })).toBeVisible();
+  await expect.poll(() => catalogRequests.length).toBeGreaterThan(0);
+  expect(catalogRequests.every((value) => value === "false")).toBe(true);
+  await input.fill("/");
+  await input.press("ArrowDown");
+  const picked = await menu
+    .locator('[aria-selected="true"] strong')
+    .textContent();
+  releaseCatalog();
+  await menu
+    .getByRole("option", { name: /\/prompts:check/ })
+    .waitFor({ state: "attached" });
+  await expect(menu.locator('[aria-selected="true"] strong')).toHaveText(
+    picked,
+  );
+  await input.fill("/prompts:check 输入 输出");
+  const beforePrompt = calls.length;
+  await page.locator(".composer-send").click();
+  await expect
+    .poll(() => input.evaluate((el) => el.value))
+    .toBe("核对 输入 与 输出");
+  expect(calls.length).toBe(beforePrompt);
+  failCatalog = true;
+  await page.locator(".composer-add summary").click();
+  await page.getByRole("button", { name: "刷新目录" }).click();
+  await input.fill("/f");
+  await expect(menu.getByRole("option", { name: /\/fork/ })).toBeVisible();
+  await expect(menu).toContainText("技能和提示词目录暂不可用");
+  failCatalog = false;
+  await input.fill("$");
+  await expect.poll(() => catalogRequests.includes("true")).toBe(true);
   for (const text of ordinary) {
     await input.fill(text);
     await expect(page.getByRole("listbox", { name: "命令与技能" })).toHaveCount(
@@ -170,5 +213,6 @@ try {
     "slash commands: strict prefix, literal submissions, direct fork, failure draft, navigation passed",
   );
 } finally {
+  releaseCatalog?.();
   await browser.close();
 }

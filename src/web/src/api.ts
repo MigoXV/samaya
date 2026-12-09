@@ -1,4 +1,11 @@
 import { beginPlanMode, confirmPlanMode } from "./plan-mode-state";
+import {
+  beginInputDelivery,
+  forgetInputAttachments,
+  saveFailedInputAttachments,
+  updateInputDelivery,
+  type InputAttachments,
+} from "./input-delivery";
 import type { Receipt } from "./types";
 export class ApiError extends Error {
   constructor(
@@ -39,6 +46,7 @@ export type PendingOperation = {
   threadId?: string;
   scope: string;
   accepted?: boolean;
+  uncertain?: boolean;
 };
 export function pendingOperations(): PendingOperation[] {
   const legacy = localStorage.getItem("samaya.pending");
@@ -67,23 +75,45 @@ export function pendingOperations(): PendingOperation[] {
     });
 }
 export function clearOperation(id: string) {
+  forgetInputAttachments("samaya.pendingDraft." + id);
   localStorage.removeItem("samaya.operation." + id);
   window.dispatchEvent(new Event("samaya:receipts"));
 }
 const receiptWaiters = new Map<string, (receipt: Receipt) => void>();
 export function acceptOperationReceipt(receipt: Receipt): boolean {
-  if (!["succeeded", "failed"].includes(receipt.state)) return false;
+  if (
+    receipt.state !== "succeeded" &&
+    receipt.state !== "failed" &&
+    receipt.state !== "uncertain"
+  )
+    return false;
   const entry = pendingOperations().find(
     (p) => p.operationId === receipt.operationId,
   );
   if (!entry) return false;
+  if (entry.threadId)
+    updateInputDelivery(entry.threadId, receipt.operationId, receipt.state);
+  if (receipt.state === "uncertain") {
+    if (
+      !entry.uncertain &&
+      (entry.action === "send" || entry.action === "steer")
+    ) {
+      localStorage.setItem(
+        "samaya.operation." + entry.operationId,
+        JSON.stringify({ ...entry, uncertain: true }),
+      );
+      window.dispatchEvent(new Event("samaya:receipts"));
+    }
+    return false;
+  }
   const draftKey = "samaya.pendingDraft." + receipt.operationId;
   const draft = sessionStorage.getItem(draftKey);
-  if (receipt.state === "failed" && draft && entry.threadId)
-    sessionStorage.setItem(
-      "samaya.failedDraft." + entry.threadId + "." + receipt.operationId,
-      draft,
-    );
+  if (receipt.state === "failed" && draft !== null && entry.threadId) {
+    const failedKey =
+      "samaya.failedDraft." + entry.threadId + "." + receipt.operationId;
+    sessionStorage.setItem(failedKey, draft);
+    saveFailedInputAttachments(draftKey, failedKey);
+  }
   sessionStorage.removeItem(draftKey);
   receiptWaiters.get(receipt.operationId)?.(receipt);
   clearOperation(receipt.operationId);
@@ -100,6 +130,8 @@ export async function reconcileOperations(
 ): Promise<void> {
   await Promise.all(
     entries.map((entry) => {
+      // An active submission already owns its SSE waiter and fallback polling.
+      if (receiptWaiters.has(entry.operationId)) return;
       const existing = receiptReads.get(entry.operationId);
       if (existing) return existing;
       const read = api<Receipt>(
@@ -110,8 +142,14 @@ export async function reconcileOperations(
           if (receipt.operationId === entry.operationId)
             acceptOperationReceipt(receipt);
         })
-        .catch(() => {
-          /* Missing, unavailable or uncertain receipts remain protected; never replay writes. */
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) {
+            acceptOperationReceipt({
+              operationId: entry.operationId,
+              state: "uncertain",
+              result: null,
+            });
+          }
         })
         .finally(() => {
           receiptReads.delete(entry.operationId);
@@ -125,6 +163,7 @@ async function performOperation(
   action: string,
   body: Record<string, unknown>,
   onAccepted?: () => void,
+  attachments?: InputAttachments,
 ): Promise<Receipt> {
   const scope = String(body.requestKey || body.threadId || "create");
   const submit = async () => {
@@ -139,41 +178,62 @@ async function performOperation(
       threadId: body.threadId as string | undefined,
       scope,
     };
+    const inputThread =
+      action === "send" || action === "steer" ? entry.threadId : undefined;
     localStorage.setItem(
       "samaya.operation." + operationId,
       JSON.stringify(entry),
     );
-    if (
-      (action === "send" || action === "steer") &&
-      typeof body.text === "string"
-    )
-      sessionStorage.setItem("samaya.pendingDraft." + operationId, body.text);
+    const draftKey = "samaya.pendingDraft." + operationId;
+    if (inputThread) {
+      sessionStorage.setItem(
+        draftKey,
+        typeof body.text === "string" ? body.text : "",
+      );
+      beginInputDelivery(inputThread, operationId, body, attachments);
+    }
     window.dispatchEvent(new Event("samaya:receipts"));
     let receipt: Receipt;
+    let delivered: Receipt | undefined;
     try {
       const confirmed = new Promise<Receipt>((resolve) =>
-        receiptWaiters.set(operationId, resolve),
+        receiptWaiters.set(operationId, (result) => {
+          delivered = result;
+          resolve(result);
+        }),
       );
-      const post = () =>
-        api<Receipt>("/operations", {
-          method: "POST",
-          headers: { Prefer: "respond-async" },
-          body: JSON.stringify({ operationId, action, body }),
-          signal: AbortSignal.timeout(30000),
-        });
-      const submission = navigator.locks
-        ? navigator.locks.request(
+      const submitUntilReceipt = async () => {
+        const request = new AbortController();
+        try {
+          const post = api<Receipt>("/operations", {
+            method: "POST",
+            headers: { Prefer: "respond-async" },
+            body: JSON.stringify({ operationId, action, body }),
+            signal: AbortSignal.any([
+              request.signal,
+              AbortSignal.timeout(30000),
+            ]),
+          });
+          return await Promise.race([confirmed, post]);
+        } finally {
+          // A terminal SSE receipt already settles the write. Release the
+          // browser lock even while the redundant HTTP response is in flight.
+          request.abort();
+        }
+      };
+      receipt = navigator.locks
+        ? await navigator.locks.request(
             "samaya:" + scope,
             { ifAvailable: true },
             (lock) => {
               if (!lock)
                 throw new ApiError("其它页面正在提交此对象，请稍后重试。", 409);
-              return post();
+              return submitUntilReceipt();
             },
           )
-        : post();
-      receipt = await Promise.race([confirmed, submission]);
-      if (receipt.state === "pending") {
+        : await submitUntilReceipt();
+      if (receipt.state === "pending" && delivered) receipt = delivered;
+      if (receipt.state === "pending" && !inputThread) {
         if (!localStorage.getItem("samaya.operation." + operationId)) {
           try {
             receipt = await api<Receipt>(
@@ -188,53 +248,87 @@ async function performOperation(
         }
       }
       if (
-        ["send", "steer"].includes(action) &&
+        inputThread &&
         (receipt.state === "pending" || receipt.state === "succeeded")
       )
         window.dispatchEvent(
           new CustomEvent("samaya:input-accepted", {
-            detail: { threadId: body.threadId },
+            detail: { threadId: inputThread },
           }),
         );
       if (receipt.state === "pending") {
-        if (localStorage.getItem("samaya.operation." + operationId)) {
+        const stored = localStorage.getItem("samaya.operation." + operationId);
+        if (stored) {
           localStorage.setItem(
             "samaya.operation." + operationId,
-            JSON.stringify({ ...entry, accepted: true }),
+            JSON.stringify({ ...JSON.parse(stored), accepted: true }),
           );
           window.dispatchEvent(new Event("samaya:receipts"));
         }
         onAccepted?.();
-        if (["send", "steer"].includes(action)) return receipt;
+        if (inputThread) {
+          updateInputDelivery(inputThread, operationId, "pending");
+          return receipt;
+        }
       }
       if (receipt.state === "pending") {
         while (receipt.state === "pending") {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const wait = new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 1000);
+          });
+          const pushed = await Promise.race([confirmed, wait]);
+          clearTimeout(timer);
+          if (pushed) {
+            receipt = pushed;
+            break;
+          }
+          const poll = new AbortController();
           try {
-            receipt = await Promise.race([
+            const result = await Promise.race([
               confirmed,
               api<Receipt>("/operations/" + encodeURIComponent(operationId), {
-                signal: AbortSignal.timeout(5000),
+                signal: AbortSignal.any([
+                  poll.signal,
+                  AbortSignal.timeout(5000),
+                ]),
               }),
             ]);
+            if (result.operationId === operationId) receipt = result;
           } catch {
             /* The accepted operation continues while connectivity recovers. */
+          } finally {
+            poll.abort();
           }
         }
       }
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
+        if (inputThread) {
+          updateInputDelivery(inputThread, operationId, "failed");
+          sessionStorage.removeItem(draftKey);
+        }
         clearOperation(operationId);
         throw error;
       }
-      throw new Error("提交结果正在后台核对。", {
-        cause: error,
-      });
+      if (inputThread)
+        acceptOperationReceipt({
+          operationId,
+          state: "uncertain",
+          result: null,
+        });
+      throw new Error(
+        inputThread
+          ? "发送结果待确认，消息已保留在暂存内容。"
+          : "提交结果正在后台核对。",
+        {
+          cause: error,
+        },
+      );
     } finally {
       receiptWaiters.delete(operationId);
     }
-    if (receipt.state === "succeeded" || receipt.state === "failed")
-      acceptOperationReceipt(receipt);
+    acceptOperationReceipt(receipt);
     if (receipt.state !== "succeeded")
       throw new Error(
         (receipt.state === "failed" ? "操作失败：" : "结果待确认：") +
@@ -249,6 +343,7 @@ export async function operation(
   action: string,
   body: Record<string, unknown>,
   onAccepted?: () => void,
+  attachments?: InputAttachments,
 ): Promise<Receipt> {
   const target = (body.args as { value?: string })?.value;
   const changingMode =
@@ -259,7 +354,12 @@ export async function operation(
   const tid = String(body.threadId || "");
   if (changingMode) beginPlanMode(tid, target);
   try {
-    const receipt = await performOperation(action, body, onAccepted);
+    const receipt = await performOperation(
+      action,
+      body,
+      onAccepted,
+      attachments,
+    );
     if (changingMode)
       confirmPlanMode(
         tid,

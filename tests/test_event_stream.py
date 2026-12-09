@@ -135,6 +135,40 @@ async def test_disconnected_and_slow_browsers_do_not_block_questions(runtime):
             await browser.close()
 
 
+async def test_guardian_is_filtered_from_live_and_replayed_events(runtime):
+    source = {"subAgent": {"other": "guardian"}}
+    await runtime.receive(
+        {
+            "method": "thread/started",
+            "params": {"thread": {"id": "review", "source": source}},
+        }
+    )
+    review_event = {
+        "method": "turn/completed",
+        "params": {"threadId": "review", "turn": {"id": "r", "status": "completed"}},
+    }
+    await runtime.receive(review_event)
+    assert runtime.store.cursor() == 0
+    assert not runtime.monitor.projection.refresh_queue
+
+    approval = {
+        "id": 24,
+        "method": "item/commandExecution/requestApproval",
+        "params": {"threadId": "task"},
+    }
+    await runtime.receive(approval)
+    assert [p["id"] for p in runtime.monitor.snapshot()["pendingRequests"]] == [24]
+    last = runtime.store.event(review_event)  # Replay retained from before the upgrade.
+    browser = await open_browser(runtime)
+    try:
+        assert any('"threadId": "task"' in chunk for chunk in browser.chunks)
+        assert all('"threadId": "review"' not in chunk for chunk in browser.chunks)
+        assert f"id: {last}\nevent: cursor\ndata: {{}}\n\n" in browser.chunks
+        assert runtime.store.events(0)[-1]["data"] == review_event
+    finally:
+        await browser.close()
+
+
 def test_global_mode_update_omits_settings_and_instructions():
     from samaya.web.events import scoped_event
 

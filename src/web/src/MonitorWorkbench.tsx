@@ -1,10 +1,10 @@
 import { useWorkspaceVisibility, workspaceOrder } from "./workspace-visibility";
 import { Settings as SettingsIcon } from "lucide-react";
-import { WorkspaceManagement } from "./WorkspaceManagement";
-import { OverviewScope } from "./OverviewScope";
 import { shortProject } from "./project-navigation";
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -24,19 +24,25 @@ import {
 } from "./api";
 import { DirectoryPicker, Modal, RequestForm } from "./components";
 import { DraftRecovery, type RecoverableDraft } from "./DraftRecovery";
+import {
+  forgetInputAttachments,
+  getInputAttachments,
+  useInputDelivery,
+  type InputAttachments,
+} from "./input-delivery";
 import { printStatus } from "./inline-status-store";
 import { ExecutionHistory } from "./ExecutionHistory";
 import { PlanActions } from "./PlanActions";
 import { GoalStatus } from "./GoalStatus";
 import { SearchPalette } from "./SearchPalette";
 import { ReadingSurface } from "./ReadingSurface";
-import { UsageView } from "./UsageView";
-import { ThemeSelect } from "./ThemeSelect";
 import { useMonitor } from "./useMonitor";
-import { TaskOverview } from "./TaskOverview";
+import { useThreadBootstrap } from "./useThreadBootstrap";
 import {
   clock,
   execution,
+  executionFailed,
+  needsStatusRefresh,
   progress,
   projectName,
   requestLabel,
@@ -45,11 +51,10 @@ import {
   waitingUnknown,
 } from "./monitor";
 import type { Observation } from "./monitor";
-import type { Pending, Receipt, Status } from "./types";
+import type { Pending, Receipt } from "./types";
 import "./monitor.css";
 import "./workspace-v5.css";
 import "./task-activity.css";
-import "./usage.css";
 import { ComposerInput } from "./ComposerInput";
 import { setImageDraft, useImageDraft } from "./composer-images";
 import {
@@ -63,14 +68,29 @@ import { CommandDialog } from "./CommandDialog";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
 import { ModelSelector, type ModelSettings } from "./ModelSelector";
 import { usePlanMode } from "./PlanMode";
-import {
-  NotificationSettings,
-  useTaskNotifications,
-} from "./task-notifications";
+import { useTaskNotifications } from "./task-notifications";
 import type { InputReference, SlashCommand } from "./composer-model";
 import { shellInput } from "./composer-model";
 import { rememberPrompt } from "./prompt-history";
 import { rowOffsets, visibleRange } from "./rowGeometry";
+
+const TaskOverview = lazy(() =>
+  import("./TaskOverview").then((module) => ({ default: module.TaskOverview })),
+);
+const OverviewScope = lazy(() =>
+  import("./TaskOverview").then((module) => ({
+    default: module.OverviewScope,
+  })),
+);
+const WorkspaceManagement = lazy(() =>
+  import("./WorkspaceManagement").then((module) => ({
+    default: module.WorkspaceManagement,
+  })),
+);
+const SettingsView = lazy(() => import("./SettingsView"));
+const UsageView = lazy(() =>
+  import("./UsageView").then((module) => ({ default: module.UsageView })),
+);
 
 type View =
   | "pinned"
@@ -262,14 +282,6 @@ const TaskRow = memo(function TaskRow({
 });
 
 export function MonitorWorkbench({ logout }: { logout: () => void }) {
-  const {
-    data,
-    records,
-    online,
-    disconnected,
-    error: syncError,
-    refresh,
-  } = useMonitor();
   const [managedWorkspace, setManagedWorkspace] = useState(() => {
     const url = new URL(location.href);
     const savedWorkspace = url.searchParams.get("cwd") || "";
@@ -299,9 +311,25 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     [filter, setFilter] = useState<string>(
       () => overviewPreferences().filter || "all",
     );
-  const [selected, setSelected] = useState(
+  const [initialThread] = useState(
     () => new URL(location.href).searchParams.get("thread") || "",
   );
+  const [selected, setSelected] = useState(initialThread);
+  const opening = useThreadBootstrap(
+    selected === initialThread && (view === "overview" || view === "pinned")
+      ? selected
+      : "",
+  );
+  const {
+    data,
+    records,
+    online,
+    streamOnline,
+    nativeConnection,
+    disconnected,
+    error: syncError,
+    refresh,
+  } = useMonitor(opening.waitForThread);
   useEffect(() => {
     const url = new URL(location.href);
     if (!legacyRecordsPath(url.pathname)) return;
@@ -430,19 +458,37 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       previous?.focus();
     };
   }, [taskNav, viewport.width]);
-  const connected = online && data?.connection === "connected";
+  const projected = records.get(selected);
+  const startup =
+    opening.summary &&
+    (!data || data.generation === opening.summary.generation) &&
+    (!data?.initialized || projected) &&
+    !projected?.confirmedAt
+      ? opening.summary
+      : undefined;
+  const connected =
+    (online && data?.connection === "connected") ||
+    !!(
+      startup &&
+      streamOnline &&
+      (nativeConnection ?? startup.connection) === "connected"
+    );
   const connectionInterrupted =
     disconnected || data?.connection === "disconnected";
-  const requests = data?.pendingRequests || EMPTY;
-  const selectedRecord = records.get(selected);
+  const requests = data?.pendingRequests || startup?.pendingRequests || EMPTY;
+  const selectedRecord = startup?.record ?? projected;
   const requestsByRoot = useMemo(() => {
     const map = new Map<string, Pending[]>();
+    if (!data && startup?.pendingRequests.length) {
+      map.set(rootId(selected, records), startup.pendingRequests);
+      return map;
+    }
     for (const p of requests) {
       const id = rootId(p.params.threadId, records);
       map.set(id, [...(map.get(id) || []), p]);
     }
     return map;
-  }, [records, requests]);
+  }, [data, startup, selected, records, requests]);
   const childMap = useMemo(() => {
     const map = new Map<string, Observation[]>();
     for (const r of records.values()) {
@@ -459,6 +505,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       ),
     [records],
   );
+  const failedCount = ordered.filter(executionFailed).length;
   const projects = useMemo(
     () =>
       [
@@ -521,20 +568,10 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
               ?.some((c) => execution(c) === "执行中"))) ||
         (filter === "pending" && pending) ||
         (filter === "ended" && ["本轮已结束", "本轮已中断"].includes(state)) ||
-        (filter === "failed" &&
-          (state.includes("失败") || state.includes("异常"))) ||
+        (filter === "failed" && executionFailed(r)) ||
         (filter === "issues" &&
-          (state.includes("失败") ||
-            state.includes("异常") ||
-            !connected ||
-            !!r.error ||
-            !r.confirmedAt ||
-            tick - r.confirmedAt * 1000 > 45000)) ||
-        (filter === "stale" &&
-          (!connected ||
-            !!r.error ||
-            !r.confirmedAt ||
-            tick - r.confirmedAt * 1000 > 45000)))
+          (executionFailed(r) || needsStatusRefresh(r, connected, tick))) ||
+        (filter === "stale" && needsStatusRefresh(r, connected, tick)))
     );
   });
   const filtered = matching
@@ -554,14 +591,10 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   const sidebarSummary = (r: Observation) => {
     const pending = requestsByRoot.get(r.thread.id) || EMPTY;
     const state = execution(r);
-    const uncertain =
-      !connected ||
-      !!r.error ||
-      !r.confirmedAt ||
-      tick - r.confirmedAt * 1000 > 45000;
-    if (uncertain) return "状态待确认 · " + state;
     if (pending.length) return "待你处理 · " + requestLabel(pending[0]);
     if (unknownRoots.has(r.thread.id)) return "等待输入 · 请求待恢复";
+    if (needsStatusRefresh(r, connected, tick))
+      return !r.confirmedAt && connected ? "正在同步状态" : "状态暂未同步";
     if (r.terminals.length) return state + ` · 后台运行 ${r.terminals.length}`;
     const children =
       childMap.get(r.thread.id)?.filter((c) => execution(c) === "执行中")
@@ -574,10 +607,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   const activityClass = (r: Observation) => {
     const pending = requestsByRoot.get(r.thread.id) || EMPTY;
     const fresh = (record: Observation) =>
-      connected &&
-      !record.error &&
-      !!record.confirmedAt &&
-      tick - record.confirmedAt * 1000 <= 45000;
+      !needsStatusRefresh(record, connected, tick);
     if (pending.length || unknownRoots.has(r.thread.id))
       return `task-activity task-waiting ${
         fresh(r) && pending.some((p) => !p.responseState && busy !== p.key)
@@ -797,7 +827,11 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   async function run(
     action: string,
     body: Record<string, unknown>,
-    options?: { throwOnError?: boolean; localFeedback?: boolean },
+    options?: {
+      throwOnError?: boolean;
+      localFeedback?: boolean;
+      attachments?: InputAttachments;
+    },
   ) {
     const scope = String(body.requestKey || body.threadId || "create");
     if (submitting.current.has(scope)) return null;
@@ -822,7 +856,12 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       setBusy((old) => (old === scope ? "" : old));
     };
     try {
-      const result = await operation(action, body, release);
+      const result = await operation(
+        action,
+        body,
+        release,
+        options?.attachments,
+      );
       if (action === "interrupt")
         setStopRequested((old) => ({
           ...old,
@@ -838,9 +877,13 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
               : "",
         );
       }
+      const updatesViaEvents =
+        action === "send" ||
+        action === "steer" ||
+        (action === "command" &&
+          ["model", "reasoning", "fast"].includes(String(body.command)));
+      if (streamOnline && updatesViaEvents) return result;
       if (options?.localFeedback || result.state === "pending") {
-        // The settings receipt already contains the authoritative selected values.
-        // Global monitoring reconciles separately from the local saving indicator.
         void refresh().catch(() => {});
       } else {
         try {
@@ -1017,16 +1060,26 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
           return;
         }
       }
-      const sent = await run(shell !== null ? "shell" : "send", {
-        command: shell,
-        threadId: id,
-        text: goal,
-        references: newReferences,
-        images: newImages.map(({ url }) => ({ url })),
-        files: fileReferences(newFiles),
-        expectedCwd: cwd,
-        expectedTurnId: null,
-      });
+      const sent = await run(
+        shell !== null ? "shell" : "send",
+        {
+          command: shell,
+          threadId: id,
+          text: goal,
+          references: newReferences,
+          images: newImages.map(({ url }) => ({ url })),
+          files: fileReferences(newFiles),
+          expectedCwd: cwd,
+          expectedTurnId: null,
+        },
+        {
+          attachments: {
+            images: newImages,
+            files: newFiles,
+            references: newReferences,
+          },
+        },
+      );
       finish();
       if (!sent) {
         sessionStorage.setItem("samaya.draft." + id, goal);
@@ -1151,18 +1204,12 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
         records.get(rootId(p.params.threadId, records))?.thread.cwd === path,
     ).length;
     if (pending) return `待处理 ${pending}`;
-    const rows = [...records.values()].filter((r) => r.thread.cwd === path);
-    if (
-      rows.some(
-        (r) =>
-          !connected ||
-          r.error ||
-          !r.confirmedAt ||
-          tick - r.confirmedAt * 1000 > 45000,
-      )
+    return [...records.values()].some(
+      (r) =>
+        r.thread.cwd === path &&
+        !needsStatusRefresh(r, connected, tick) &&
+        (execution(r) === "执行中" || r.terminals.length > 0),
     )
-      return "待确认";
-    return rows.some((r) => execution(r) === "执行中" || r.terminals.length > 0)
       ? "运行中"
       : "";
   };
@@ -1202,7 +1249,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
             aria-label="Samaya · 任务总览"
             onClick={() => navigate("overview")}
           >
-            <img src="/figma/samaya-symbol-abyssus.svg" alt="" />
+            <span className="monitor-brand-mark" aria-hidden="true" />
             Samaya
           </button>
           {taskNav && viewport.width < 1100 && (
@@ -1336,8 +1383,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                 setScroll(0);
               }}
             >
-              异常{" "}
-              {ordered.filter((r) => /失败|异常/.test(execution(r))).length}
+              异常 {failedCount}
             </button>
             <button
               className="changes-button"
@@ -1375,65 +1421,74 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
           </div>
         )}
         {overviewMode && (
-          <TaskOverview
-            actions={
-              <>
-                {!dialog && !requestTask && (error || notice) && (
-                  <button className="quiet" onClick={() => setDialog("receipts")}>
-                    查看操作反馈
+          <Suspense fallback={<p role="status">正在加载…</p>}>
+            <TaskOverview
+              actions={
+                <>
+                  {!dialog && !requestTask && (error || notice) && (
+                    <button
+                      className="quiet"
+                      onClick={() => setDialog("receipts")}
+                    >
+                      查看操作反馈
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="quiet"
+                    aria-label="设置与连接"
+                    title="设置与连接"
+                    onClick={() => navigate("settings")}
+                  >
+                    <SettingsIcon
+                      size={18}
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="quiet"
-                  aria-label="设置与连接"
-                  title="设置与连接"
-                  onClick={() => navigate("settings")}
-                >
-                  <SettingsIcon size={18} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              </>
-            }
-            searching={!!workspaceQuery.trim()}
-            visibility={visibility}
-            manage={manageWorkspace}
-            controls={
-              <OverviewScope
-                workspaceQuery={workspaceQuery}
-                setWorkspaceQuery={(value) => {
-                  setWorkspaceQuery(value);
-                  if (value.trim()) {
-                    setProject("");
-                    setFilter("all");
-                  }
-                }}
-                project={project}
-                projects={projects}
-                recent={recentProjects}
-                status={projectStatus}
-                selectProject={selectOverviewProject}
-                filter={filter}
-                selectFilter={setFilter}
-                openProjects={projectMenu}
-                setOpenProjects={setProjectMenu}
-                connected={!!connected}
-                create={() => {
-                  setCwd(project || projects[0] || "");
-                  setDialog("create");
-                }}
-              />
-            }
-            create={startWorkspaceDraft}
-            connected={!!connected}
-            visibleIds={new Set(matching.map((r) => r.thread.id))}
-            records={records}
-            requests={requests}
-            project={project}
-            initialized={!!data?.initialized}
-            summary={sidebarSummary}
-            activityClass={activityClass}
-            open={open}
-          />
+                </>
+              }
+              searching={!!workspaceQuery.trim()}
+              visibility={visibility}
+              manage={manageWorkspace}
+              controls={
+                <OverviewScope
+                  workspaceQuery={workspaceQuery}
+                  setWorkspaceQuery={(value) => {
+                    setWorkspaceQuery(value);
+                    if (value.trim()) {
+                      setProject("");
+                      setFilter("all");
+                    }
+                  }}
+                  project={project}
+                  projects={projects}
+                  recent={recentProjects}
+                  status={projectStatus}
+                  selectProject={selectOverviewProject}
+                  filter={filter}
+                  selectFilter={setFilter}
+                  openProjects={projectMenu}
+                  setOpenProjects={setProjectMenu}
+                  connected={!!connected}
+                  create={() => {
+                    setCwd(project || projects[0] || "");
+                    setDialog("create");
+                  }}
+                />
+              }
+              create={startWorkspaceDraft}
+              connected={!!connected}
+              visibleIds={new Set(matching.map((r) => r.thread.id))}
+              records={records}
+              requests={requests}
+              project={project}
+              initialized={!!data?.initialized}
+              summary={sidebarSummary}
+              activityClass={activityClass}
+              open={open}
+            />
+          </Suspense>
         )}
         {!overviewMode &&
           (view === "overview" ||
@@ -1655,11 +1710,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                                   .length || 0
                               }
                               selected={selected === r.thread.id}
-                              stale={
-                                !connected ||
-                                !r.confirmedAt ||
-                                tick - r.confirmedAt * 1000 > 45000
-                              }
+                              stale={needsStatusRefresh(r, connected, tick)}
                               pinned={pins.includes(r.thread.id)}
                               unknownRequests={unknownRoots.has(r.thread.id)}
                               stopping={
@@ -1785,22 +1836,12 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                         navigate("overview");
                         closeDetail();
 
-                        setFilter("issues");
+                        setFilter("failed");
                         setProject("");
                       }}
                     >
                       <img src="/figma/alert.svg" alt="" />{" "}
-                      <span className="sr-only">异常</span>{" "}
-                      {
-                        ordered.filter(
-                          (r) =>
-                            /失败|异常/.test(execution(r)) ||
-                            !connected ||
-                            !!r.error ||
-                            !r.confirmedAt ||
-                            tick - r.confirmedAt * 1000 > 45000,
-                        ).length
-                      }
+                      <span className="sr-only">异常</span> {failedCount}
                     </button>
                     <button
                       className="quiet project-context"
@@ -1971,6 +2012,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           turnId={selectedRecord.turn?.id}
                           turnStatus={selectedRecord.turn?.status}
                           turnStartedAt={selectedRecord.turn?.startedAt}
+                          generation={data?.generation ?? startup?.generation}
                           working={
                             !!connected &&
                             selectedRecord.turn?.status === "inProgress" &&
@@ -1988,10 +2030,11 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                                     ?.length ||
                                   waitingUnknown(selectedRecord, EMPTY)
                                 ? "waiting"
-                                : selectedRecord.error ||
-                                    !selectedRecord.confirmedAt ||
-                                    tick - selectedRecord.confirmedAt * 1000 >
-                                      45000
+                                : needsStatusRefresh(
+                                      selectedRecord,
+                                      connected,
+                                      tick,
+                                    )
                                   ? "stale"
                                   : "running"
                           }
@@ -2073,6 +2116,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                         <TaskComposer
                           key={selected}
                           record={selectedRecord}
+                          initialModelSettings={opening.modelSettings}
                           pending={receipts.filter(
                             (entry) => entry.threadId === selected,
                           )}
@@ -2140,40 +2184,48 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
             </div>
           )}
         {view === "workspace-management" && managedWorkspace && (
-          <WorkspaceManagement
-            key={managedWorkspace}
-            cwd={managedWorkspace}
-            connected={!!connected}
-            records={records}
-            back={() => navigate("overview")}
-            create={() => {
-              navigate("overview");
-              startWorkspaceDraft(managedWorkspace);
-            }}
-            open={(id) => {
-              navigate("overview");
-              open(id);
-            }}
-          />
+          <Suspense fallback={<p role="status">正在加载…</p>}>
+            <WorkspaceManagement
+              key={managedWorkspace}
+              cwd={managedWorkspace}
+              connected={!!connected}
+              records={records}
+              back={() => navigate("overview")}
+              create={() => {
+                navigate("overview");
+                startWorkspaceDraft(managedWorkspace);
+              }}
+              open={(id) => {
+                navigate("overview");
+                open(id);
+              }}
+            />
+          </Suspense>
         )}
         {view === "settings" && (
-          <SettingsView
-            logout={logout}
-            usage={() => navigate("usage")}
-            back={() => navigate("overview")}
-            browserTitle={browserTitle}
-            onBrowserTitle={setBrowserTitle}
-          />
+          <Suspense fallback={<p role="status">正在加载…</p>}>
+            <SettingsView
+              logout={logout}
+              usage={() => navigate("usage")}
+              back={() => navigate("overview")}
+              browserTitle={browserTitle}
+              onBrowserTitle={setBrowserTitle}
+            />
+          </Suspense>
         )}
         {view === "usage" && (
-          <UsageView
-            connected={!!connected}
-            back={() => {
-              const thread = new URLSearchParams(location.search).get("thread");
-              if (thread) open(thread);
-              else navigate("settings");
-            }}
-          />
+          <Suspense fallback={<p role="status">正在加载…</p>}>
+            <UsageView
+              connected={!!connected}
+              back={() => {
+                const thread = new URLSearchParams(location.search).get(
+                  "thread",
+                );
+                if (thread) open(thread);
+                else navigate("settings");
+              }}
+            />
+          </Suspense>
         )}
         {view === "changes" && (
           <section className="monitor-page">
@@ -2553,6 +2605,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
 }
 function TaskComposer({
   record,
+  initialModelSettings,
   pending,
   connected,
   busy,
@@ -2566,11 +2619,16 @@ function TaskComposer({
   navigateCommand,
 }: {
   record: Observation;
+  initialModelSettings?: Promise<ModelSettings>;
   pending: PendingOperation[];
   connected: boolean;
   busy: boolean;
   submissionBlocked: boolean;
-  run: (a: string, b: Record<string, unknown>) => Promise<Receipt | null>;
+  run: (
+    a: string,
+    b: Record<string, unknown>,
+    options?: { attachments?: InputAttachments },
+  ) => Promise<Receipt | null>;
   runSettings: (
     a: string,
     b: Record<string, unknown>,
@@ -2582,6 +2640,7 @@ function TaskComposer({
   navigateCommand: (name: string) => void;
 }) {
   const id = record.thread.id;
+  const delivery = useInputDelivery(id);
   const [images, setImages] = useImageDraft("thread:" + id);
   const [files, setFiles] = useFileDraft("thread:" + id);
   const [draft, setDraft] = useState(() => {
@@ -2618,7 +2677,7 @@ function TaskComposer({
     const restore = (event: Event) => {
       const detail = (
         event as CustomEvent<{
-          entry: { threadId?: string };
+          entry: { threadId?: string; operationId: string };
           receipt: Receipt;
           draft: string | null;
         }>
@@ -2626,15 +2685,20 @@ function TaskComposer({
       if (
         detail.entry.threadId === id &&
         detail.receipt.state === "failed" &&
-        detail.draft
+        detail.draft !== null
       ) {
-        setDraft((current) => current || detail.draft || "");
+        const restored = detail.draft;
+        const saved = getInputAttachments(
+          "samaya.failedDraft." + id + "." + detail.entry.operationId,
+        );
+        if (!saved && !images.length && !files.length && !references.length)
+          setDraft((current) => (current.trim() ? current : restored));
         setFailed(failedDrafts());
       }
     };
     window.addEventListener("samaya:receipt-resolved", restore);
     return () => window.removeEventListener("samaya:receipt-resolved", restore);
-  }, [id, failedDrafts]);
+  }, [id, failedDrafts, images.length, files.length, references.length]);
   const active = record.turn?.status === "inProgress";
   const mode = usePlanMode({
     tid: id,
@@ -2705,17 +2769,21 @@ function TaskComposer({
     }
     setLocalError("");
     const submitted = draft;
-    const r = await run(shell !== null ? "shell" : "send", {
-      command: shell,
-      threadId: id,
-      text: draft,
-      references,
-      images: images.map(({ url }) => ({ url })),
-      files: fileReferences(files),
-      expectedCwd: record.thread.cwd,
-      expectedTurnId: record.turn?.id || null,
-      reconcileLatest: true,
-    });
+    const r = await run(
+      shell !== null ? "shell" : "send",
+      {
+        command: shell,
+        threadId: id,
+        text: draft,
+        references,
+        images: images.map(({ url }) => ({ url })),
+        files: fileReferences(files),
+        expectedCwd: record.thread.cwd,
+        expectedTurnId: record.turn?.id || null,
+        reconcileLatest: true,
+      },
+      { attachments: { files, images, references } },
+    );
     if (r) {
       rememberPrompt(record.thread.cwd, submitted);
       setFiles((current) => current.filter((file) => !files.includes(file)));
@@ -2849,21 +2917,71 @@ function TaskComposer({
     }
     setCommand({ item, args, finish });
   }
+  const attachmentCount = (key: string) => {
+    const saved = getInputAttachments(key);
+    return saved ? saved.images.length + saved.files.length : 0;
+  };
   const recoverable: RecoverableDraft[] = [
     ...pending.flatMap((entry) => {
       const key = "samaya.pendingDraft." + entry.operationId;
       const text = sessionStorage.getItem(key);
-      return text ? [{ key, text, pending: true }] : [];
+      const attachments = attachmentCount(key);
+      return text || attachments
+        ? [
+            {
+              key,
+              text: text || "",
+              attachments,
+              pending: true,
+              awaitingDelivery: entry.accepted && !entry.uncertain,
+            },
+          ]
+        : [];
     }),
-    ...failed.map((item) => ({ ...item, pending: false })),
+    ...failed
+      .map((item) => ({
+        ...item,
+        attachments: attachmentCount(item.key),
+        pending: false,
+      }))
+      .filter((item) => item.text || item.attachments),
   ];
+  const pendingInput = pending
+    .filter(
+      (entry) =>
+        (entry.action === "send" || entry.action === "steer") &&
+        sessionStorage.getItem("samaya.pendingDraft." + entry.operationId) !==
+          null,
+    )
+    .at(-1);
+  const shownDelivery =
+    delivery &&
+    (delivery.state === "succeeded" ||
+      delivery.state === "failed" ||
+      delivery.state === "sending" ||
+      pending.some((entry) => entry.operationId === delivery.operationId))
+      ? delivery
+      : pendingInput && {
+          state:
+            pendingInput.uncertain || !pendingInput.accepted
+              ? ("uncertain" as const)
+              : ("pending" as const),
+          preview:
+            sessionStorage.getItem(
+              "samaya.pendingDraft." + pendingInput.operationId,
+            ) || "",
+          attachments: attachmentCount(
+            "samaya.pendingDraft." + pendingInput.operationId,
+          ),
+        };
   function removeRecovered(item: RecoverableDraft) {
     sessionStorage.removeItem(item.key);
+    forgetInputAttachments(item.key);
     setFailed(failedDrafts());
     if (recoverable.length === 1)
       requestAnimationFrame(() =>
         document
-          .querySelector<HTMLTextAreaElement>(".task-composer textarea")
+          .querySelector<HTMLElement>(".task-composer .composer-editor")
           ?.focus(),
       );
   }
@@ -2886,20 +3004,56 @@ function TaskComposer({
       />
       {localError && <small role="alert">{localError}</small>}
       {!command && feedback}
+      {shownDelivery && shownDelivery.state !== "uncertain" && !rename && (
+        <div className="input-delivery" role="status">
+          <span>
+            {
+              {
+                sending: "发送中",
+                pending: "已提交，等待 Codex",
+                succeeded: "已交给 Codex",
+                failed: "发送失败",
+              }[shownDelivery.state]
+            }
+          </span>
+          {shownDelivery.state !== "succeeded" &&
+            shownDelivery.state !== "failed" && (
+              <>
+                {shownDelivery.preview && (
+                  <span className="input-delivery-preview" aria-hidden="true">
+                    {shownDelivery.preview}
+                  </span>
+                )}
+                {!!shownDelivery.attachments && (
+                  <small>{shownDelivery.attachments} 个附件</small>
+                )}
+              </>
+            )}
+        </div>
+      )}
       <ComposerInput
         draftControl={
           !rename &&
           recoverable.length > 0 && (
             <DraftRecovery
               items={recoverable}
-              hasDraft={!!draft.trim()}
+              hasDraft={
+                !!draft.trim() ||
+                !!(files.length || images.length || references.length)
+              }
               restore={(item) => {
+                const saved = getInputAttachments(item.key);
                 setDraft(item.text);
+                if (saved) {
+                  setImages(saved.images);
+                  setFiles(saved.files);
+                  setReferences(saved.references);
+                }
                 if (!item.pending) removeRecovered(item);
                 requestAnimationFrame(() =>
                   document
-                    .querySelector<HTMLTextAreaElement>(
-                      ".task-composer textarea",
+                    .querySelector<HTMLElement>(
+                      ".task-composer .composer-editor",
                     )
                     ?.focus(),
                 );
@@ -2922,6 +3076,7 @@ function TaskComposer({
             <ModelSelector
               key={id}
               tid={id}
+              initialSettings={initialModelSettings}
               onPendingChange={setModelPending}
               model={record.thread.model}
               reasoningEffort={record.thread.reasoningEffort}
@@ -3009,148 +3164,6 @@ function TaskComposer({
         />
       )}
     </div>
-  );
-}
-function SettingsView({
-  logout,
-  usage,
-  back,
-  browserTitle,
-  onBrowserTitle,
-}: {
-  logout: () => void;
-  usage: () => void;
-  back: () => void;
-  browserTitle: string;
-  onBrowserTitle: (title: string) => void;
-}) {
-  const [titleDraft, setTitleDraft] = useState<string | null>(null);
-  const [savingTitle, setSavingTitle] = useState(false);
-  const [titleFeedback, setTitleFeedback] = useState<{
-    text: string;
-    error?: boolean;
-  }>();
-  async function saveBrowserTitle() {
-    if (savingTitle) return;
-    setSavingTitle(true);
-    setTitleFeedback(undefined);
-    try {
-      const result = await api<{ browserTitle: string }>(
-        "/settings/browser-title",
-        {
-          method: "PUT",
-          body: JSON.stringify({ browserTitle: titleDraft ?? browserTitle }),
-        },
-      );
-      onBrowserTitle(result.browserTitle);
-      setTitleDraft(null);
-      setTitleFeedback({ text: "浏览器标题已保存" });
-    } catch (error) {
-      setTitleFeedback({ text: String(error), error: true });
-    } finally {
-      setSavingTitle(false);
-    }
-  }
-  const [status, setStatus] = useState<Status | null>(null),
-    [error, setError] = useState("");
-  useEffect(() => {
-    void api<Status>("/status")
-      .then(setStatus)
-      .catch((e) => setError(String(e)));
-  }, []);
-  return (
-    <section className="monitor-page settings-page">
-      <header className="settings-heading">
-        <h2>设置与连接</h2>
-        <button type="button" className="quiet" onClick={back}>任务总览</button>
-      </header>
-      <p className="usage-caption">管理界面外观、通知和连接状态</p>
-      <section className="settings-section">
-        <h3>界面外观</h3>
-        <ThemeSelect segmented />
-        <form
-          className="settings-browser-title"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveBrowserTitle();
-          }}
-        >
-          <label htmlFor="browser-title">浏览器标题</label>
-          <div>
-            <input
-              id="browser-title"
-              autoComplete="off"
-              value={titleDraft ?? browserTitle}
-              maxLength={80}
-              disabled={savingTitle}
-              onChange={(event) => {
-                setTitleDraft(event.target.value);
-                setTitleFeedback(undefined);
-              }}
-            />
-            <button type="submit" disabled={savingTitle || titleDraft === null}>
-              保存
-            </button>
-          </div>
-          <small>所有访问此实例的浏览器共用该标题。留空恢复 Samaya。</small>
-          {titleFeedback && (
-            <p role={titleFeedback.error ? "alert" : "status"}>
-              {titleFeedback.text}
-            </p>
-          )}
-        </form>
-      </section>
-      <NotificationSettings />
-      <section className="settings-section">
-        <h3>连接</h3>
-        {error && <p role="alert">{error}</p>}
-        <p className="usage-caption">
-          {status?.connection === "connected"
-            ? "已连接 Codex"
-            : status?.connection || "正在核对"}
-        </p>
-        <details className="settings-connection">
-          <summary>连接详情与数据边界</summary>
-          <dl>
-            <dt>SDK</dt>
-            <dd>{status?.sdkVersion || "未知"}</dd>
-            <dt>实际运行时</dt>
-            <dd>{status?.runtime.userAgent || "未获得"}</dd>
-            <dt>常用目录</dt>
-            <dd>{status?.roots.join("、")}</dd>
-          </dl>
-          <code>{status?.socket}</code>
-          <p>
-            Codex 管理会话和执行。Samaya
-            只保存操作回执、事件恢复信息与界面偏好。监控汇总保存在内存中；浏览器筛选不改变监控范围。
-          </p>
-          <p>
-            重连无法保证重建此前未收到的授权表单；会保留等待标识，不自动代答。
-          </p>
-        </details>
-      </section>
-      <section className="settings-section">
-        <h3>使用情况</h3>
-        <div className="usage-row">
-          <span className="usage-caption">查看账号、Token 活动和剩余额度</span>
-          <button className="usage-link" onClick={usage}>
-            查看使用情况 →
-          </button>
-        </div>
-      </section>
-      <button
-        onClick={async () => {
-          try {
-            await api("/logout", { method: "POST" });
-            logout();
-          } catch (e) {
-            setError(String(e));
-          }
-        }}
-      >
-        退出登录
-      </button>
-    </section>
   );
 }
 function WorkspaceDraft({

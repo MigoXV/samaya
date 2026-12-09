@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from samaya.store import Store
 from samaya.web.events import scoped_event
 
@@ -134,7 +136,9 @@ async def test_first_stream_starts_at_head_and_expired_cursor_requests_snapshot(
     app = FastAPI()
     app.state.store = store
     app.state.runtime = SimpleNamespace(
-        monitor=SimpleNamespace(revision=0, patches=[]), changed=ChangeSignal()
+        monitor=SimpleNamespace(revision=0, patches=[]),
+        sessions=SimpleNamespace(guardian_threads=set()),
+        changed=ChangeSignal(),
     )
     register_events(app)
     endpoint = next(r.endpoint for r in app.routes if r.path == "/api/events")
@@ -193,3 +197,221 @@ def test_global_turn_start_keeps_identity_without_history():
         "threadId": "a",
         "turn": {"id": "new", "status": "inProgress"},
     }
+
+
+def test_compact_monitor_replays_final_state_and_reduces_timestamp_traffic():
+    from samaya.monitoring.service import CompactPatches
+
+    patches = CompactPatches()
+    rows = [
+        {
+            "thread": {"id": str(i), "name": "长名称" * 30},
+            "turn": {"items": [{"text": "摘要内容" * 60}]},
+            "confirmedAt": 1,
+            "lastActivityId": 1,
+        }
+        for i in range(30)
+    ]
+
+    def snapshot(revision, records, *, removed=(), generation="g", changes=()):
+        return {
+            "revision": revision,
+            "records": records,
+            "removed": list(removed),
+            "changes": list(changes),
+            "generation": generation,
+        }
+
+    patches.append(snapshot(1, rows), 1)
+    repeats = 0
+    for revision in range(2, 26):
+        next_rows = [
+            {**row, "confirmedAt": revision, "lastActivityId": revision} for row in rows
+        ]
+        raw = snapshot(revision, next_rows)
+        repeats += len(json.dumps(raw).encode())
+        patches.append(raw, 1 + revision / 4)
+    patch = patches.after(1)
+    assert patch["baseRevision"] == 1 and patch["revision"] == 25
+    assert not patch["records"]
+    assert patch["recordTimes"]["0"] == {"confirmedAt": 24, "lastActivityId": 24}
+    assert "changes" not in patch
+    wire = sum(len(json.dumps(p).encode()) for p in list(patches.patches)[1:])
+    assert wire < repeats / 2
+    print(f"monitor repeat traffic {repeats} -> {wire} bytes")
+
+    patches.append(snapshot(26, [], removed=["0", "1"], changes=["removed"]), 8)
+    restored = {**rows[0], "confirmedAt": 27}
+    patches.append(snapshot(27, [restored], changes=["removed"]), 8.25)
+    patch = patches.after(1)
+    assert patch["records"] == [restored]
+    assert patch["removed"] == ["1"]
+    assert "0" not in patch["recordTimes"] and "1" not in patch["recordTimes"]
+    assert patch["changes"] == ["removed"]
+
+    patches.append(snapshot(28, [restored], generation="new"), 9.5)
+    assert patches.after(1)["baseRevision"] == 27
+    assert len(patches.patches) == 1
+
+
+def test_compact_monitor_combines_field_updates_and_preserves_record_replacement():
+    from samaya.monitoring.service import CompactPatches, merge_record_fields
+
+    store = CompactPatches()
+    record = {
+        "thread": {"id": "a", "name": "One", "preview": "a" * 240},
+        "turn": {"id": "t", "status": "inProgress", "items": ["b" * 512]},
+        "confirmedAt": 1,
+    }
+
+    def publish(revision, row):
+        store.append(
+            {
+                "revision": revision,
+                "records": [row],
+                "removed": [],
+                "changes": [],
+                "generation": "g",
+            },
+            1 + revision / 4,
+        )
+
+    publish(1, record)
+    publish(2, {**record, "confirmedAt": 2})
+    renamed = {
+        **record,
+        "thread": {**record["thread"], "name": "Two"},
+        "confirmedAt": 3,
+    }
+    publish(3, renamed)
+    finished = {
+        **record,
+        "turn": {**record["turn"], "status": "completed"},
+        "confirmedAt": 4,
+    }
+    publish(4, finished)
+
+    patch = store.after(1)
+    assert patch["records"] == []
+    assert patch["recordFields"] == {
+        "a": {
+            "thread": {"name": "One"},
+            "turn": {"status": "completed"},
+            "confirmedAt": 4,
+        }
+    }
+    assert merge_record_fields(renamed, patch["recordFields"]["a"]) == finished
+    without_turn = {**finished, "turn": None}
+    publish(5, without_turn)
+    assert store.after(1)["records"] == [without_turn]
+    assert store.after(1)["recordFields"] == {}
+
+
+async def test_thread_replay_prioritizes_retained_deltas_and_obeys_last_event_id(
+    tmp_path,
+):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from samaya.signals import ChangeSignal
+    from samaya.web.events import register_events
+
+    store = Store(tmp_path)
+    app = FastAPI()
+    app.state.store = store
+    app.state.runtime = SimpleNamespace(
+        monitor=SimpleNamespace(revision=0, patches=[]),
+        sessions=SimpleNamespace(guardian_threads=set()),
+        changed=ChangeSignal(),
+    )
+    register_events(app)
+    endpoint = next(r.endpoint for r in app.routes if r.path == "/api/events")
+
+    async def connected():
+        return False
+
+    try:
+        store.event(
+            {"method": "turn/started", "params": {"threadId": "a", "turn": {"id": "t"}}}
+        )
+        first = store.event(
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": "a", "turnId": "t", "delta": "first"},
+            }
+        )
+        store.event(
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": "b", "turnId": "t", "delta": "other"},
+            }
+        )
+        store.event(
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": "a", "turnId": "t", "delta": "second"},
+            }
+        )
+        for headers, expected in [
+            ({}, "first"),
+            ({"last-event-id": str(first)}, "second"),
+        ]:
+            request = SimpleNamespace(headers=headers, is_disconnected=connected)
+            r = await endpoint(
+                request, scope="thread", threadId="a", turnId="t", replayTurn=True
+            )
+            iterator = r.body_iterator
+            assert "snapshot" in await anext(iterator)
+            if not headers:
+                assert "turn/started" in await anext(iterator)
+            assert f'"{expected}"' in await anext(iterator)
+            await iterator.aclose()
+    finally:
+        store.close()
+
+
+async def test_active_turn_index_keeps_replay_from_before_upgrade(tmp_path):
+    store = Store(tmp_path)
+    try:
+        start = {
+            "method": "turn/started",
+            "params": {"threadId": "a", "turn": {"id": "old"}},
+        }
+        legacy = store.event(start)
+        # Represent a journal written before the index was installed.
+        with store.db:
+            store.db.execute("DELETE FROM event_turns")
+            store.db.execute(
+                "DELETE FROM instance_settings WHERE key='event_turn_index_from'"
+            )
+    finally:
+        store.close()
+
+    store = Store(tmp_path)
+    try:
+        store.event(
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": "a", "turnId": "old"},
+            }
+        )
+        head = store.event(
+            {**start, "params": {"threadId": "a", "turn": {"id": "new"}}}
+        )
+        assert await store.first_turn_event("a", "old", head) == legacy
+        store._legacy_turn_event = lambda *args: pytest.fail(
+            "indexed start scanned the legacy journal"
+        )
+        assert await store.first_turn_event("a", "new", head) == head
+    finally:
+        store.close()
+
+
+def test_gzip_negotiation_respects_client_quality():
+    from samaya.web.routes import accepts_gzip
+
+    assert accepts_gzip("br, GZip;q=0.8")
+    assert accepts_gzip("*;q=0.2")
+    assert not accepts_gzip("gzip;q=0, *;q=1")
+    assert not accepts_gzip("identity")

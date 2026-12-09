@@ -47,6 +47,33 @@ export type MonitorSnapshot = {
   changes: Change[];
   requestCoverage: string;
 };
+export type MonitorPatch = Omit<
+  MonitorSnapshot,
+  "changes" | "pendingRequests"
+> & {
+  baseRevision?: number;
+  changes?: Change[];
+  recordFields?: Record<string, ObservationFields>;
+  recordTimes?: Record<
+    string,
+    Partial<
+      Pick<
+        Observation,
+        | "confirmedAt"
+        | "progressAt"
+        | "eventAt"
+        | "lastActivityAt"
+        | "lastActivityId"
+      >
+    >
+  >;
+};
+export type ObservationFields = Partial<
+  Omit<Observation, "thread" | "turn">
+> & {
+  thread?: Partial<Thread>;
+  turn?: Partial<SummaryTurn>;
+};
 /** A display snippet, never a substitute for the original Markdown message. */
 export const plainSnippet = (value: string) =>
   value
@@ -101,6 +128,25 @@ export function execution(r: Observation): string {
   )
     return `状态待确认：${status}`;
   return r.confirmedAt ? "尚无执行轮次" : "状态待确认";
+}
+export function executionFailed(r: Observation): boolean {
+  const status = r.thread.status?.type;
+  return (
+    status === "systemError" ||
+    (status !== "active" && r.turn?.status === "failed")
+  );
+}
+export function needsStatusRefresh(
+  r: Observation,
+  connected: boolean,
+  now = Date.now(),
+): boolean {
+  if (!connected || r.error || !r.confirmedAt) return true;
+  const live =
+    r.thread.status?.type === "active" ||
+    r.turn?.status === "inProgress" ||
+    r.terminals.length > 0;
+  return live && now - r.confirmedAt * 1000 > 45000;
 }
 export function progress(r: Observation): { text: string; source: string } {
   if (r.turn?.error?.message)

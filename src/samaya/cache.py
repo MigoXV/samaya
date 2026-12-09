@@ -27,7 +27,7 @@ class ReadCache:
             async def load():
                 try:
                     value = await loader()
-                    if revision == self.revision:
+                    if self.ttl > 0 and revision == self.revision:
                         if len(self.values) >= self.limit:
                             self.values.pop(next(iter(self.values)))
                         self.values[key] = (time.monotonic(), value)

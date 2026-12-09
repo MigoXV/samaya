@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { MarkdownContent } from "./MarkdownContent";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { CopyButton } from "./CopyButton";
 import { ToolSummary } from "./ToolSummary";
 import { UserMessage } from "./UserMessage";
@@ -7,6 +6,26 @@ import { api } from "./api";
 import type { Item, Pending } from "./types";
 import { McpRequest, McpTool } from "./mcp";
 import "./decision.css";
+
+const MarkdownContent = lazy(() =>
+  import("./MarkdownContent").then((module) => ({
+    default: module.MarkdownContent,
+  })),
+);
+
+function ReplyContent({ text, threadId }: { text: string; threadId?: string }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="markdown" style={{ whiteSpace: "pre-wrap" }}>
+          {text}
+        </div>
+      }
+    >
+      <MarkdownContent text={text} threadId={threadId} />
+    </Suspense>
+  );
+}
 
 export { Modal } from "./Modal";
 export function DirectoryPicker({
@@ -121,7 +140,7 @@ function AgentReply({
     <section className="message agent-reply">
       {showAuthor && <div className="sr-only">Codex</div>}
       <div className="agent-reply-body">
-        <MarkdownContent text={item.text || ""} threadId={threadId} />
+        <ReplyContent text={item.text || ""} threadId={threadId} />
         {copyText !== undefined && (
           <div className="response-actions">
             <CopyButton label="复制本轮回复" getText={() => copyText} />
@@ -175,7 +194,7 @@ export function ItemView({
     return (
       <details className="tool execution-plan" open>
         <summary>执行计划</summary>
-        <MarkdownContent text={item.text || ""} threadId={threadId} />
+        <ReplyContent text={item.text || ""} threadId={threadId} />
       </details>
     );
   if (/collab|agent/i.test(item.type))

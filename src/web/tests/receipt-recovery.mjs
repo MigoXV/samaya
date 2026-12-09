@@ -94,7 +94,7 @@ try {
     { id },
   );
   await expect(send).toBeEnabled();
-  await expect(editor).toHaveValue("用户继续编辑的新草稿");
+  await expect(editor).toHaveText("用户继续编辑的新草稿");
   expect(posts).toHaveLength(1);
   await expect(p.locator('.operation-feedback[role="alert"]')).toHaveCount(0);
   // No event replay is needed after reload: fetch and reconcile the persisted operation ID.
@@ -122,7 +122,7 @@ try {
   await p.reload();
   await expect.poll(() => reads).toBeGreaterThan(before);
   await expect(editor).toBeEnabled();
-  await expect(editor).toHaveValue("用户继续编辑的新草稿");
+  await expect(editor).toHaveText("用户继续编辑的新草稿");
   await expect(send).toBeEnabled();
   expect(
     await p.evaluate(() =>
@@ -167,7 +167,7 @@ try {
   await expect(p.locator('.operation-feedback[role="alert"]')).toContainText(
     "模型请求被拒绝",
   );
-  await expect(editor).toHaveValue("失败后保留的草稿");
+  await expect(editor).toHaveText("失败后保留的草稿");
   // Even a genuinely in-flight request allows writing the next draft; completion cannot erase newer text.
   holdPost = true;
   await send.click();
@@ -192,7 +192,7 @@ try {
   );
   await expect(send).toBeEnabled();
   releasePost();
-  await expect(editor).toHaveValue("发送过程中编辑的下一条");
+  await expect(editor).toHaveText("发送过程中编辑的下一条");
   expect(posts).toHaveLength(2);
   await p.evaluate(() => {
     void navigator.locks.request(
@@ -225,7 +225,7 @@ try {
   });
   await editor.fill("已受理但尚未进入会话的内容");
   await send.click();
-  await expect(editor).toHaveValue("");
+  await expect(editor).toHaveText("");
   const accepted = posts.at(-1).operationId;
   const recovery = p.getByRole("button", { name: /暂存内容，/ });
   const pending = p.getByRole("region", { name: "暂存内容", exact: true });
@@ -246,7 +246,7 @@ try {
   await pending.getByRole("button", { name: "继续编辑", exact: true }).click();
   await expect(pending).toBeHidden();
   await expect(editor).toBeFocused();
-  await expect(editor).toHaveValue("已受理但尚未进入会话的内容");
+  await expect(editor).toHaveText("已受理但尚未进入会话的内容");
   expect(posts).toHaveLength(3);
   // Reload keeps the pending draft; a definite queue failure restores it without replay.
   await editor.fill("");
@@ -274,7 +274,7 @@ try {
       }),
     failedReceipt,
   );
-  await expect(editor).toHaveValue("已受理但尚未进入会话的内容");
+  await expect(editor).toHaveText("已受理但尚未进入会话的内容");
   await recovery.click();
   await expect(
     pending.locator(".recovery-state").filter({ hasText: "待确认" }),

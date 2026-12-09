@@ -18,6 +18,8 @@ import type { Observation } from "./monitor";
 import { workspaceActivity } from "./workspace-activity";
 import type { Pending } from "./types";
 
+export { OverviewScope } from "./OverviewScope";
+
 function groupPreferences() {
   try {
     return JSON.parse(sessionStorage.getItem("samaya.overview.groups") || "{}");
@@ -200,9 +202,10 @@ export function TaskOverview({
                 const pendingCount = tasks.filter((r) =>
                   pendingIds.has(r.thread.id),
                 ).length;
+                const runningCount = activity.get(cwd)?.size || 0;
                 return (
                   <section
-                    className={`overview-workspace ${(activity.get(cwd)?.running.size || 0) > 0 ? "workspace-running" : ""}`}
+                    className={`overview-workspace ${runningCount > 0 ? "workspace-running" : ""}`}
                     key={cwd}
                     data-workspace={cwd}
                     aria-label={`${name} 工作区`}
@@ -242,10 +245,7 @@ export function TaskOverview({
                           </span>
                           <small className="workspace-metadata">
                             {tasks.length} 个任务
-                            {!!activity.get(cwd)?.running.size &&
-                              ` · 运行中 ${activity.get(cwd)!.running.size}`}
-                            {!!activity.get(cwd)?.uncertain.size &&
-                              " · 状态待确认"}
+                            {runningCount > 0 && ` · 运行中 ${runningCount}`}
                             {pendingCount > 0 && ` · 待处理 ${pendingCount}`} ·
                             最近活动{" "}
                             {updatedAt

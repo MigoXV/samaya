@@ -87,15 +87,20 @@ def services(tmp_path):
         return {}
 
     connection = SimpleNamespace(
-        generation=1, connected=lambda: True, rpc=AsyncMock(side_effect=rpc)
+        generation=1,
+        connection_id="one",
+        connected=lambda: True,
+        rpc=AsyncMock(side_effect=rpc),
     )
 
-    async def settings(tid, refresh=False):
+    async def settings(tid, refresh=False, *, prefer_fresh_cache=True):
         return {k: thread.get(k) for k in ("model", "reasoningEffort", "serviceTier")}
 
     queries = SimpleNamespace(
         read=AsyncMock(return_value={"thread": thread}),
         settings=AsyncMock(side_effect=settings),
+        settings_revision=0,
+        wait_model_settings=AsyncMock(return_value=None),
     )
     catalog = InputCatalog(Settings(roots=[tmp_path]), connection, queries)
     commands = CommandService(

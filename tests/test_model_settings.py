@@ -243,6 +243,55 @@ async def test_post_save_read_failure_does_not_reject_acknowledged_write(native)
     )
 
 
+async def test_model_change_uses_matching_native_event_without_another_read(native):
+    cmd, queries, con, _, _ = native
+    previous = con.rpc.side_effect
+    await cmd.model_settings("t")
+    con.rpc.reset_mock()
+
+    def observe(tid, tier):
+        queries.observe_settings(
+            {
+                "method": "thread/settings/updated",
+                "params": {
+                    "threadId": tid,
+                    "threadSettings": {
+                        "model": "a",
+                        "effort": "ultra",
+                        "serviceTier": tier,
+                    },
+                },
+            }
+        )
+
+    observe("t", "default")
+    # The preflight must still use a current configuration from the same session.
+    observe("t", "priority")
+
+    async def rpc(method, params):
+        result = await previous(method, params)
+        if method == "thread/settings/update":
+            observe("unrelated", "default")
+            observe("t", "default")
+        return result
+
+    con.rpc.side_effect = rpc
+    receipt = await cmd.execute(
+        {
+            "threadId": "t",
+            "command": "fast",
+            "args": {"value": "default"},
+            "expectedModel": "a",
+        }
+    )
+    assert receipt["modelSettings"]["current"]["serviceTier"] == "default"
+    methods = [call.args[0] for call in con.rpc.call_args_list]
+    assert methods.count("thread/read") == 1
+    assert methods.count("thread/turns/list") == 1
+    assert "thread/resume" not in methods
+    assert methods.count("thread/settings/update") == 1
+
+
 async def test_native_event_wins_over_inflight_resume_and_connection_invalidates(
     native,
 ):

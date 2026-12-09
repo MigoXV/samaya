@@ -11,6 +11,7 @@ import {
   type UsageHistory,
   type UsageSummary,
 } from "./usage-activity";
+import "./usage.css";
 
 type LimitWindow = {
   usedPercent?: number | null;

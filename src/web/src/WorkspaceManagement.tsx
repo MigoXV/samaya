@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, operation } from "./api";
-import { execution, threadTitle, type Observation } from "./monitor";
+import {
+  execution,
+  needsStatusRefresh,
+  threadTitle,
+  type Observation,
+} from "./monitor";
 import { shortProject } from "./project-navigation";
 import type { Preview, Thread } from "./types";
 import "./workspace-management.css";
@@ -122,12 +127,7 @@ export function WorkspaceManagement({
     const record = records.get(t.id);
     if (!connected) return "状态待确认";
     if (t.status.type === "active") return "运行中";
-    if (
-      record &&
-      !record.error &&
-      record.confirmedAt &&
-      now - record.confirmedAt * 1000 <= 45000
-    ) {
+    if (record && !needsStatusRefresh(record, connected, now)) {
       const value = execution(record);
       return value === "执行中"
         ? "运行中"

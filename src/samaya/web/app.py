@@ -5,11 +5,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from openai_codex.errors import JsonRpcError
+from starlette.requests import Request
 
 from samaya.config import Settings, settings
 from samaya.runtime import Runtime
 from samaya.store import Store
 
+from .assets import BuildAssets
 from .auth import register_auth
 from .events import register_events
 from .routes import register_routes
@@ -52,6 +54,17 @@ def create_app(config: Settings | None = None) -> FastAPI:
     register_routes(application, config)
     register_events(application)
 
+    @application.middleware("http")
+    async def revalidate_frontend(request: Request, call_next):
+        response = await call_next(request)
+        if not request.url.path.startswith(("/api", "/docs", "/redoc")) and (
+            response.headers.get("content-type", "").startswith("text/html")
+            or response.status_code == 304
+            and not request.url.path.startswith("/assets/")
+        ):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     @application.api_route(
         "/api",
         methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -70,6 +83,9 @@ def create_app(config: Settings | None = None) -> FastAPI:
         raise RuntimeError(
             "缺少前端构建产物 src/web/dist/index.html；请先运行 pnpm --dir src/web run build"
         )
+    assets = config.dist / "assets"
+    if assets.is_dir():
+        application.mount("/assets", BuildAssets(directory=assets))
     application.frontend("/", directory=config.dist, fallback="index.html")
     return application
 

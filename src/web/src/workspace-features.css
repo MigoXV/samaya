@@ -119,7 +119,8 @@
   overflow-y: auto;
   flex: 0 1 auto;
   padding-top: 16px;
-  padding-inline-end: 8px;
+  margin-inline-end: calc(-1 * var(--sidebar-inline-padding));
+  padding-inline-end: calc(8px + var(--sidebar-inline-padding));
 }
 .nav-workspaces:has(.hidden-workspace-list) {
   flex-grow: 1;

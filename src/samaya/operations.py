@@ -1,7 +1,9 @@
 """Durable operation identities, per-thread serialization and HTTP-independent work."""
 
 import asyncio
+import json
 import logging
+import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 
@@ -9,6 +11,7 @@ from openai_codex.errors import JsonRpcError
 
 from samaya.composer.files import file_ids
 from samaya.composer.images import message_inputs
+from samaya.input_timing import input_phases
 from samaya.store import Store
 
 logger = logging.getLogger(__name__)
@@ -72,22 +75,53 @@ class Operations:
             raise ValueError("缺少会话版本，请刷新")
 
     async def execute(
-        self, key: str, action: str, body: dict, *, wait: bool = True
+        self, key: str, action: str, body: dict, *, wait: bool = True, grace: float = 0
     ) -> dict:
+        arrival = time.perf_counter()
         self.validate_action(action, body)
-        fresh, receipt = self.store.reserve(key, {"action": action, "body": body})
+        input_target = (
+            (body["threadId"], action) if action in ("send", "steer") else None
+        )
+        fresh, receipt = self.store.reserve(
+            key, {"action": action, "body": body}, input_target=input_target
+        )
         if not fresh:
             return receipt
         # Retain task independently of HTTP disconnect/cancellation.
-        task = asyncio.create_task(self._execute(key, action, body))
+        task = asyncio.create_task(
+            self._execute(key, action, body, arrival, time.perf_counter())
+        )
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        if not wait:
-            return {"operationId": key, "state": "pending", "result": None}
-        return await asyncio.shield(task)
+        pending = {"operationId": key, "state": "pending", "result": None}
+        if wait:
+            return await asyncio.shield(task)
+        if grace:
+            try:
+                return await asyncio.wait_for(asyncio.shield(task), grace)
+            except asyncio.TimeoutError:
+                return pending
+        return pending
 
-    async def _execute(self, key: str, action: str, body: dict) -> dict:
+    async def observe_input(self, params: dict) -> None:
+        item = params.get("item") or {}
+        key, tid = item.get("clientId"), params.get("threadId")
+        turn_id, item_id = params.get("turnId"), item.get("id")
+        if item.get("type") != "userMessage" or not all((key, tid, turn_id, item_id)):
+            return
+        receipt = self.store.confirm_input(key, tid, turn_id, item_id)
+        if receipt:
+            await self.publish({"method": "samaya/operation", "params": receipt})
+
+    async def _execute(
+        self, key: str, action: str, body: dict, arrival: float, reserved: float
+    ) -> dict:
         dispatched = False
+        phases = (
+            {"accept": round((reserved - arrival) * 1000, 1)}
+            if action in ("send", "steer")
+            else None
+        )
 
         async def dispatch() -> dict:
             nonlocal dispatched
@@ -106,7 +140,19 @@ class Operations:
                 key,
                 body.get("threadId", "-"),
             )
-            return await asyncio.wait_for(self.dispatch(action, body), DISPATCH_TIMEOUT)
+            if phases is None:
+                return await asyncio.wait_for(
+                    self.dispatch(action, body), DISPATCH_TIMEOUT
+                )
+            phases["queue"] = round((time.perf_counter() - reserved) * 1000, 1)
+            token = input_phases.set(phases)
+            try:
+                return await asyncio.wait_for(
+                    self.dispatch(action, {**body, "clientUserMessageId": key}),
+                    DISPATCH_TIMEOUT,
+                )
+            finally:
+                input_phases.reset(token)
 
         try:
             if action in ("respond", "interrupt"):
@@ -155,6 +201,24 @@ class Operations:
             body.get("threadId") or (receipt.get("result") or {}).get("threadId", "-"),
             receipt["state"],
         )
+        if phases is not None:
+            phases.setdefault(
+                "queue", round((time.perf_counter() - reserved) * 1000, 1)
+            )
+            phases["receipt"] = round((time.perf_counter() - arrival) * 1000, 1)
+            result = receipt.get("result") or {}
+            native_turn = result.get("turn")
+            turn = (
+                native_turn.get("id") if isinstance(native_turn, dict) else None
+            ) or result.get("turnId")
+            logger.info(
+                "input receipt id=%s thread=%s turn=%s state=%s ms=%s",
+                key,
+                body["threadId"],
+                turn or "-",
+                receipt["state"],
+                json.dumps(phases),
+            )
         await self.publish(
             {
                 "method": "samaya/operation",

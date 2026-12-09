@@ -18,11 +18,9 @@ try {
   let saveStatus = 409;
   let holdSave = false,
     holdCatalog = true,
-    holdMonitor = false,
-    waitingMonitorReads = 0,
+    monitorReads = 0,
     releaseSave,
-    releaseCatalog,
-    releaseMonitor;
+    releaseCatalog;
   const selections = [];
   const models = [
     {
@@ -132,13 +130,9 @@ try {
     });
   });
   const page = await context.newPage();
-  await context.route("**/api/monitor", async (route) => {
-    if (!holdMonitor) return route.fallback();
-    waitingMonitorReads++;
-    await new Promise((resolve) => {
-      releaseMonitor = resolve;
-    });
-    return route.fulfill({ json: state });
+  await context.route("**/api/monitor", (route) => {
+    monitorReads++;
+    return route.fallback();
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -177,7 +171,7 @@ try {
   holdCatalog = false;
   await expect.poll(() => typeof releaseCatalog).toBe("function");
   releaseCatalog();
-  await expect(trigger.locator(".model-spinner")).toHaveCount(0);
+  await expect(trigger.locator(".model-spinner")).toBeHidden();
   await page.setViewportSize({ width: 1440, height: 960 });
   async function openModels() {
     if ((await trigger.getAttribute("aria-expanded")) !== "true")
@@ -218,7 +212,7 @@ try {
     .evaluateAll((nodes) =>
       nodes.map((n) => ({
         loaded: n.complete && n.naturalWidth > 0,
-        w: n.getBoundingClientRect().width,
+        w: n.offsetWidth,
         natural: n.naturalWidth,
       })),
     );
@@ -226,9 +220,53 @@ try {
     true,
   );
   await page.screenshot({ path: out + "/reasoning.png" });
+  const viewMotion = await page
+    .locator(".reasoning-menu")
+    .evaluate(async (menu) => {
+      const before = menu.getBoundingClientRect();
+      menu.querySelector(".reasoning-model").click();
+      await new Promise(requestAnimationFrame);
+      const motion = menu
+        .getAnimations()
+        .find((animation) =>
+          animation.effect.getKeyframes().some((frame) => frame.height),
+        );
+      const current = menu.getBoundingClientRect();
+      menu.querySelector(".model-list-heading button").click();
+      await new Promise(requestAnimationFrame);
+      return {
+        animated: !!motion,
+        anchored: Math.abs(current.bottom - before.bottom) < 1,
+        reversed: motion?.playState === "idle",
+      };
+    });
+  expect(viewMotion).toEqual({
+    animated: true,
+    anchored: true,
+    reversed: true,
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "选择模型", exact: true }).click();
+  expect(
+    await page
+      .locator(".model-menu")
+      .evaluate((el) => el.getAnimations({ subtree: true }).length),
+  ).toBe(0);
+  await page.getByRole("button", { name: "返回强度设置", exact: true }).click();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect(slider).toBeEnabled();
   await slider.focus();
-  await page.keyboard.press("ArrowRight");
+  await page.keyboard.down("ArrowRight");
+  const progress = page.locator(".effort-progress");
+  expect(
+    await progress.evaluate((el) =>
+      el
+        .getAnimations()
+        .some((animation) => animation.transitionProperty === "width"),
+    ),
+  ).toBe(true);
+  expect(selections).toHaveLength(0);
+  await page.keyboard.up("ArrowRight");
   await expect(trigger).toContainText("标准");
   await expect.poll(() => selections.at(-1)?.body.command).toBe("reasoning");
   await expect(trigger).toBeEnabled();
@@ -246,12 +284,15 @@ try {
   await page.getByRole("button", { name: "重置推理强度", exact: true }).click();
   await expect(trigger).toContainText("标准");
   expect(selections.at(-1).body.args.value).toBe("medium");
-  await expect(fastEntry.locator("svg")).toHaveAttribute("fill", "none");
+  await expect(fastEntry.locator(".speed-bolt-front")).toHaveCSS(
+    "fill-opacity",
+    "0",
+  );
   await fastEntry.click();
   await expect(fastEntry).toHaveAccessibleName(/当前快速/);
-  await expect(fastEntry.locator("svg")).toHaveAttribute(
-    "fill",
-    "currentColor",
+  await expect(fastEntry.locator(".speed-bolt-front")).toHaveCSS(
+    "fill-opacity",
+    "1",
   );
   await expect(page.locator(".model-menu")).toHaveCount(0);
   expect(selections.at(-1).body.command).toBe("fast");
@@ -275,7 +316,7 @@ try {
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
   holdSave = true;
-  holdMonitor = true;
+  const beforeModelSwitch = monitorReads;
   const composerBeforeSwitch = await page
     .locator(".composer-input")
     .boundingBox();
@@ -318,28 +359,25 @@ try {
   holdSave = false;
   await expect(trigger).toContainText("Model B");
   await expect(trigger).toBeEnabled();
-  await expect(trigger.locator(".model-spinner")).toHaveCount(0);
-  // The local receipt updates the picker even when global monitoring is slow.
-  await expect.poll(() => waitingMonitorReads).toBeGreaterThan(0);
-  holdMonitor = false;
-  releaseMonitor();
+  await expect(trigger.locator(".model-spinner")).toBeHidden();
+  // The local receipt updates the picker without reloading the global monitor.
+  expect(monitorReads).toBe(beforeModelSwitch);
   await expect(page.getByText("操作已确认。", { exact: true })).toHaveCount(0);
   // A standard-only model never submits a setting change.
   await page.keyboard.press("Escape");
   await expect(fastEntry).toBeDisabled();
   const beforeUnsupported = selections.length;
   await fastEntry.press("Enter");
-  await expect(fastEntry).toHaveAttribute(
-    "title",
-    /当前模型仅提供标准速度/,
-  );
+  await expect(fastEntry).toHaveAttribute("title", /当前模型仅提供标准速度/);
   await expect(page.locator(".model-menu")).toHaveCount(0);
   expect(selections.length).toBe(beforeUnsupported);
   await expect(fastEntry).toBeFocused();
   await expect
     .poll(() => input.evaluate((el) => el.value))
     .toBe("保留我的草稿");
-  expect(selections[0].body).toEqual({
+  expect(
+    selections.find((selection) => selection.body.command === "model").body,
+  ).toEqual({
     threadId: "demo-6",
     command: "model",
     args: { value: "model-b" },
@@ -475,6 +513,7 @@ try {
   await expect(fastEntry).toHaveAccessibleName(/当前超快/);
   const bolts = fastEntry.locator("svg path");
   await expect(bolts).toHaveCount(2);
+  await expect(bolts.first()).toHaveCSS("opacity", "0.8");
   await expect(bolts.first()).toHaveAttribute("fill", "none");
   expect(await bolts.first().getAttribute("d")).toBe(
     await bolts.last().getAttribute("d"),
@@ -490,6 +529,7 @@ try {
   await expect(page.locator(".model-menu")).toHaveCount(0);
   await fastEntry.click();
   await expect(fastEntry).toHaveAccessibleName(/当前标准/);
+  await expect(bolts.first()).toHaveCSS("opacity", "0");
   expect(selections.at(-1).body.args.value).toBe("default");
   await page.setViewportSize({ width: 1440, height: 960 });
   pendingRead = true;
@@ -497,6 +537,8 @@ try {
   const beforePending = selections.length;
   await fastEntry.click();
   await expect(page.locator(".model-menu")).toContainText("等待同步");
+  await expect(page.locator(".model-menu [role='alert']")).toHaveCount(0);
+  await page.getByRole("button", { name: "重新读取", exact: true }).click();
   await expect(page.locator(".model-menu [role='alert']")).toContainText(
     "模型目录暂不可用",
   );
@@ -531,7 +573,7 @@ try {
     "提交结果正在后台核对",
   );
   await expect(trigger).toContainText("Model A");
-  await expect(trigger.locator(".model-spinner")).toHaveCount(0);
+  await expect(trigger.locator(".model-spinner")).toBeHidden();
   await expect(page.locator(".monitor-feedback")).toHaveCount(0);
   // Uncertain receipts reconcile in the background; settings can be reread
   // without opening the former global receipt-blocking dialog or replaying a write.
@@ -550,7 +592,9 @@ try {
 
   await context.route("**/api/model-settings?**", (route) =>
     route.fulfill({
-      json: settings({ thread: { model: "model-c", reasoningEffort: "medium" } }),
+      json: settings({
+        thread: { model: "model-c", reasoningEffort: "medium" },
+      }),
     }),
   );
   await page.keyboard.press("Escape");

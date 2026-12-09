@@ -21,6 +21,147 @@ from samaya.store import Store
 from .ordering import TurnOrdering
 from .projection import Projection
 
+OBSERVATION_TIMES = (
+    "confirmedAt",
+    "progressAt",
+    "eventAt",
+    "lastActivityAt",
+    "lastActivityId",
+)
+
+
+def merge_record_fields(record: dict, fields: dict) -> dict:
+    merged = {**record, **fields}
+    for key in ("thread", "turn"):
+        if isinstance(record.get(key), dict) and isinstance(fields.get(key), dict):
+            merged[key] = {**record[key], **fields[key]}
+    return merged
+
+
+class CompactPatches:
+    """Keep the current projection and the bounded wire deltas for browsers."""
+
+    def __init__(self):
+        self.records: dict[str, dict] = {}
+        self.times_due: dict[str, dict] = {}
+        self.changes: list | None = None
+        self.sent_times_at = 0.0
+        self.generation: str | None = None
+        self.patches: deque[dict] = deque(maxlen=64)
+
+    def append(self, snapshot: dict, now: float) -> None:
+        generation = snapshot["generation"]
+        if self.generation != generation:
+            self.generation = generation
+            self.records.clear()
+            self.times_due.clear()
+            self.changes = None
+            self.patches.clear()
+        records, fields = [], {}
+        for record in snapshot["records"]:
+            tid = record["thread"]["id"]
+            previous = self.records.get(tid)
+            self.records[tid] = record
+            if (
+                previous is None
+                or previous.keys() - record.keys() - set(OBSERVATION_TIMES)
+                or previous["thread"].keys() - record["thread"].keys()
+                or (previous.get("turn") is None) != (record.get("turn") is None)
+                or (
+                    isinstance(previous.get("turn"), dict)
+                    and isinstance(record.get("turn"), dict)
+                    and previous["turn"].keys() - record["turn"].keys()
+                )
+            ):
+                records.append(record)
+                self.times_due.pop(tid, None)
+                continue
+            update = {
+                key: value
+                for key, value in record.items()
+                if key not in OBSERVATION_TIMES
+                and (key not in previous or value != previous[key])
+            }
+            for key in ("thread", "turn"):
+                if isinstance(previous.get(key), dict) and isinstance(
+                    update.get(key), dict
+                ):
+                    update[key] = {
+                        k: v
+                        for k, v in update[key].items()
+                        if k not in previous[key] or v != previous[key][k]
+                    }
+            times = {
+                key: record.get(key)
+                for key in OBSERVATION_TIMES
+                if record.get(key) != previous.get(key)
+            }
+            if update:
+                fields[tid] = {**self.times_due.pop(tid, {}), **times, **update}
+            elif times:
+                self.times_due.setdefault(tid, {}).update(times)
+        for tid in snapshot["removed"]:
+            self.records.pop(tid, None)
+            self.times_due.pop(tid, None)
+        patch = {**snapshot, "records": records}
+        if fields:
+            patch["recordFields"] = fields
+        if self.changes == patch["changes"]:
+            del patch["changes"]
+        else:
+            self.changes = patch["changes"]
+        if now - self.sent_times_at >= 1:
+            patch["recordTimes"], self.times_due = self.times_due, {}
+            self.sent_times_at = now
+        self.patches.append(patch)
+
+    def after(self, revision: int) -> dict | None:
+        patches = [p for p in self.patches if p["revision"] > revision]
+        if not patches:
+            return None
+        records: dict[str, dict] = {}
+        fields: dict[str, dict] = {}
+        times: dict[str, dict] = {}
+        removed: set[str] = set()
+        changes = {}
+        for patch in patches:
+            for record in patch["records"]:
+                tid = record["thread"]["id"]
+                records[tid] = record
+                fields.pop(tid, None)
+                times.pop(tid, None)
+                removed.discard(tid)
+            for tid, update in patch.get("recordFields", {}).items():
+                if tid in records:
+                    records[tid] = merge_record_fields(records[tid], update)
+                else:
+                    fields[tid] = merge_record_fields(fields.get(tid, {}), update)
+                if tid in times:
+                    times[tid] = {
+                        k: v for k, v in times[tid].items() if k not in update
+                    }
+            for tid, update in patch.get("recordTimes", {}).items():
+                if tid in records:
+                    records[tid] = {**records[tid], **update}
+                else:
+                    times.setdefault(tid, {}).update(update)
+            for tid in patch["removed"]:
+                records.pop(tid, None)
+                fields.pop(tid, None)
+                times.pop(tid, None)
+                removed.add(tid)
+            if "changes" in patch:
+                changes = {"changes": patch["changes"]}
+        return {
+            **patches[-1],
+            **changes,
+            "baseRevision": patches[0]["revision"] - 1,
+            "records": list(records.values()),
+            "recordFields": fields,
+            "recordTimes": times,
+            "removed": sorted(removed),
+        }
+
 
 class Monitor:
     def __init__(
@@ -43,10 +184,10 @@ class Monitor:
         self.catalog_error: str | None = None
         self.initialized = False
         self.loaded: set[str] = set()
-        self.joined: set[str] = set()
         self.tasks: list[asyncio.Task] = []
         self.generation = 0
         self.patches: deque[dict] = deque(maxlen=64)
+        self.compact_patches = CompactPatches()
         self.semaphore = asyncio.Semaphore(4)
         self.read_locks = defaultdict(asyncio.Lock)
         self.wake = asyncio.Event()
@@ -80,11 +221,37 @@ class Monitor:
         return self.projection.turn_summary(tid, turn_id)
 
     def is_thread_removed(self, tid: str) -> bool:
-        return tid in self.projection.deleted or tid in self.projection.archived
+        return (
+            tid in self.projection.deleted
+            or tid in self.projection.archived
+            or tid in self.queries.guardian_threads
+        )
+
+    def discard_guardian_thread(self, tid: str) -> None:
+        self.loaded.discard(tid)
+        self.projection.dirty.discard(tid)
+        self.projection.refresh_queue.discard(tid)
+        if self.projection.records.pop(tid, None) is not None:
+            self.projection.removed.add(tid)
+
+    def visible_requests(self) -> dict[str, dict]:
+        return {
+            key: request
+            for key, request in self.decisions.pending.items()
+            if request.get("params", {}).get("threadId")
+            not in self.queries.guardian_threads
+        }
 
     def request_name_refresh(self, tid: str) -> None:
         if not self.is_thread_removed(tid):
             self.projection.touch(tid)
+            self.projection.refresh_queue.add(tid)
+            self.wake.set()
+
+    def prioritize_unconfirmed(self, tid: str) -> None:
+        record = self.projection.records.get(tid)
+        lock = self.read_locks.get(tid)
+        if record and not record.get("confirmedAt") and not (lock and lock.locked()):
             self.projection.refresh_queue.add(tid)
             self.wake.set()
 
@@ -114,6 +281,7 @@ class Monitor:
                 for r in (
                     self.projection.records.values() if records is None else records
                 )
+                if r["thread"]["id"] not in self.queries.guardian_threads
             ],
             "revision": self.revision,
             "generation": self.connection.connection_id,
@@ -122,9 +290,63 @@ class Monitor:
             "initialized": self.initialized,
             "catalogAt": self.catalog_at,
             "catalogError": self.catalog_error,
-            "pendingRequests": list(self.decisions.pending.values()),
-            "changes": list(self.projection.changes),
+            "pendingRequests": list(self.visible_requests().values()),
+            "changes": [
+                change
+                for change in self.projection.changes
+                if change["threadId"] not in self.queries.guardian_threads
+            ],
             "requestCoverage": "live-connection-only",
+        }
+
+    async def bootstrap(self, tid: str) -> dict | None:
+        if tid in self.queries.guardian_threads:
+            return None
+        opened = await self.queries.latest_for_open(tid)
+        thread = opened["thread"]
+        if self.queries.observe_guardian_thread(thread):
+            self.discard_guardian_thread(tid)
+            return None
+        if (
+            self.is_thread_removed(tid)
+            or thread.get("archived")
+            or is_title_thread(thread)
+        ):
+            return None
+
+        def belongs_to_thread(target: str | None) -> bool:
+            seen = set()
+            while target and target not in seen:
+                if target == tid:
+                    return True
+                seen.add(target)
+                target = (
+                    self.projection.records.get(target, {})
+                    .get("thread", {})
+                    .get("parentThreadId")
+                )
+            return False
+
+        observed = self.projection.records.get(tid, {})
+        turn = (thread.get("turns") or [None])[-1]
+        record = {
+            "thread": thread,
+            "turn": {**turn, "items": []} if turn else None,
+            "confirmedAt": time.time(),
+            "progressAt": observed.get("progressAt") or (turn or {}).get("startedAt"),
+            "terminals": [],
+            "requestsUnknown": observed.get("requestsUnknown", 0),
+            "error": None,
+        }
+        return {
+            "record": self.projection.summary_record(record),
+            "pendingRequests": [
+                request
+                for request in self.visible_requests().values()
+                if belongs_to_thread(request.get("params", {}).get("threadId"))
+            ],
+            "generation": opened["generation"],
+            "connection": self.connection.state,
         }
 
     async def loaded_ids(self) -> set[str]:
@@ -139,19 +361,18 @@ class Monitor:
     async def catalog(self):
         found, cursor = {}, None
         while True:
-            page = await self.queries.threads(cursor=cursor)
+            page = await self.queries.visible_threads(cursor=cursor)
             found.update((t["id"], t) for t in page["data"])
             cursor = page.get("nextCursor")
             if not cursor:
                 break
-        loaded = await self.loaded_ids() - (
-            self.projection.deleted | self.projection.archived
-        )
+        loaded = {
+            tid for tid in await self.loaded_ids() if not self.is_thread_removed(tid)
+        }
         found = {
-            tid: t
-            for tid, t in found.items()
-            if tid not in self.projection.deleted
-            and tid not in self.projection.archived
+            tid: thread
+            for tid, thread in found.items()
+            if not self.is_thread_removed(tid)
         }
         self.loaded = loaded
         for tid, thread in found.items():
@@ -180,7 +401,7 @@ class Monitor:
 
     async def refresh(self, tid: str):
         async with self.read_locks[tid], self.semaphore:
-            if tid in self.projection.deleted or tid in self.projection.archived:
+            if self.is_thread_removed(tid):
                 return
             generation, version = (
                 self.connection.generation,
@@ -193,11 +414,16 @@ class Monitor:
                         "thread/read", {"threadId": tid, "includeTurns": False}
                     )
                 )["thread"]
+                if self.queries.observe_guardian_thread(thread):
+                    self.discard_guardian_thread(tid)
+                    return
                 # The daemon lists in-memory helpers among loaded IDs.
                 if is_title_thread(thread):
                     return
                 thread = self.queries.with_settings(normalize(thread))
                 page = await self.queries.turns(tid, limit=1)
+                if self.is_thread_removed(tid):
+                    return
                 if page.get("historyAvailable") is False:
                     thread.update(
                         historyAvailable=False,
@@ -222,10 +448,9 @@ class Monitor:
                     }
                     self.projection.dirty.add(tid)
                     return
-                if tid in self.loaded and tid not in self.joined:
+                if tid in self.loaded:
                     await self.queries.join(tid)
-                    self.joined.add(tid)
-                if tid in self.projection.deleted or tid in self.projection.archived:
+                if self.is_thread_removed(tid):
                     return
                 if tid not in self.projection.records:
                     self.projection.records[tid] = {
@@ -262,6 +487,7 @@ class Monitor:
                 if (
                     generation != self.connection.generation
                     or version != self.projection.versions.get(tid, 0)
+                    or self.is_thread_removed(tid)
                 ):
                     return
                 previous = self.projection.records.get(tid, {})
@@ -332,14 +558,15 @@ class Monitor:
                     reset = self.generation != self.connection.generation
                     if reset:
                         self.generation = self.connection.generation
-                        self.joined.clear()
                     if reset or time.time() - self.catalog_at >= 30:
                         ids = await self.catalog()
                         targets = ids
                     else:
-                        self.loaded = await self.loaded_ids() - (
-                            self.projection.deleted | self.projection.archived
-                        )
+                        self.loaded = {
+                            tid
+                            for tid in await self.loaded_ids()
+                            if not self.is_thread_removed(tid)
+                        }
                         targets = self.loaded | {
                             tid
                             for tid in self.projection.dirty
@@ -376,19 +603,24 @@ class Monitor:
         previous = None
         while not self.stopping:
             await asyncio.sleep(0.25)
+            for tid in self.queries.guardian_threads & self.projection.records.keys():
+                self.discard_guardian_thread(tid)
+            now = time.monotonic()
+            pending = self.visible_requests()
             state = (
                 self.connection.state,
                 self.catalog_error,
                 self.initialized,
-                tuple(
-                    (k, p.get("responseState"))
-                    for k, p in self.decisions.pending.items()
-                ),
+                tuple((k, p.get("responseState")) for k, p in pending.items()),
             )
             if (
                 not self.projection.dirty
                 and not self.projection.removed
                 and state == previous
+                and not (
+                    self.compact_patches.times_due
+                    and now - self.compact_patches.sent_times_at >= 1
+                )
             ):
                 continue
             previous = state
@@ -400,13 +632,13 @@ class Monitor:
             )
             # Request bodies/URLs stay memory-only. Browsers refetch these on a key change.
             snapshot.pop("pendingRequests")
-            snapshot["requestKeys"] = list(self.decisions.pending)
+            snapshot["requestKeys"] = list(pending)
             snapshot["requestStates"] = [
-                f"{k}:{p.get('responseState', '')}"
-                for k, p in self.decisions.pending.items()
+                f"{k}:{p.get('responseState', '')}" for k, p in pending.items()
             ]
             snapshot["removed"] = list(self.projection.removed)
             self.projection.dirty.clear()
             self.projection.removed.clear()
             self.patches.append(snapshot)
+            self.compact_patches.append(snapshot, now)
             self.changed.notify()

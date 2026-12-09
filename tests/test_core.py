@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -60,6 +60,68 @@ async def test_browser_disconnect_does_not_cancel_submission(tmp_path):
     assert receipt["state"] == "succeeded"
     assert service.operations.dispatch.await_count == 1
     store.close()
+
+
+async def test_native_user_message_confirms_send_even_if_rpc_response_is_lost(tmp_path):
+    store = Store(tmp_path)
+    service = Runtime(Settings(data_dir=tmp_path), store)
+    dispatched, release = asyncio.Event(), asyncio.Event()
+
+    async def send(action, body):
+        assert action == "send"
+        assert body["clientUserMessageId"] == "message-one"
+        dispatched.set()
+        await release.wait()
+        raise ConnectionError("RPC receipt lost")
+
+    service.operations.dispatch = send
+    body = {"threadId": "a", "text": "repeatable input", "expectedTurnId": None}
+    try:
+        assert (
+            await service.operations.execute("message-one", "send", body, wait=False)
+        )["state"] == "pending"
+        await asyncio.wait_for(dispatched.wait(), 1)
+        item = {"type": "userMessage", "id": "item-one", "clientId": "message-one"}
+        await service.receive(
+            {
+                "method": "item/started",
+                "params": {"threadId": "other", "turnId": "turn", "item": item},
+            }
+        )
+        assert store.receipt("message-one")["state"] == "pending"
+        await service.receive(
+            {
+                "method": "item/started",
+                "params": {"threadId": "a", "turnId": "turn", "item": item},
+            }
+        )
+        delivered = store.receipt("message-one")
+        assert delivered["state"] == "succeeded"
+        assert delivered["result"] == {"turnId": "turn", "userMessageId": "item-one"}
+        release.set()
+        await asyncio.gather(*service.operations.tasks)
+        assert store.receipt("message-one") == delivered
+        assert (
+            await service.operations.execute("message-one", "send", body) == delivered
+        )
+    finally:
+        await service.operations.close()
+        store.close()
+
+
+def test_native_message_can_confirm_an_unsettled_send_after_restart(tmp_path):
+    store = Store(tmp_path)
+    store.reserve("previous-send", {"action": "steer"}, input_target=("a", "steer"))
+    store.close()
+    reopened = Store(tmp_path)
+    try:
+        assert reopened.receipt("previous-send")["state"] == "uncertain"
+        receipt = reopened.confirm_input("previous-send", "a", "turn", "item")
+        assert receipt["state"] == "succeeded"
+        assert receipt["action"] == "steer"
+        assert reopened.confirm_input("previous-send", "a", "turn", "item") is None
+    finally:
+        reopened.close()
 
 
 async def test_async_acceptance_and_interrupt_do_not_wait_for_send(tmp_path):
@@ -191,6 +253,58 @@ def test_spa_api_and_actual_assets(web):
         )
 
 
+def test_versioned_assets_negotiate_precompressed_representations(web):
+    import gzip
+
+    filename = "app-abcd1234.js"
+    content = b"export const value = true;\n" * 100
+    (web.dist / "assets" / filename).write_bytes(content)
+    compressed = gzip.compress(content)
+    (web.dist / "assets" / (filename + ".gz")).write_bytes(compressed)
+    (web.dist / "assets" / (filename + ".br")).write_bytes(b"test sidecar")
+    with TestClient(create_app(web)) as client:
+        asset = "/assets/" + filename
+        encoded = client.get(asset, headers={"Accept-Encoding": "gzip"})
+        identity = client.get(asset, headers={"Accept-Encoding": "gzip;q=0"})
+        assert encoded.content == identity.content == content
+        assert encoded.headers["Content-Encoding"] == "gzip"
+        assert int(encoded.headers["Content-Length"]) == len(compressed)
+        assert encoded.headers["Content-Type"].startswith("text/javascript")
+        assert "Content-Encoding" not in identity.headers
+        assert identity.headers["Vary"] == encoded.headers["Vary"] == "Accept-Encoding"
+        assert "immutable" in encoded.headers["Cache-Control"]
+        assert identity.headers["ETag"] != encoded.headers["ETag"]
+        assert (
+            client.head(asset, headers={"Accept-Encoding": "gzip, br"}).headers[
+                "Content-Encoding"
+            ]
+            == "br"
+        )
+        assert (
+            client.head(asset, headers={"Accept-Encoding": "br;q=0.2, gzip"}).headers[
+                "Content-Encoding"
+            ]
+            == "gzip"
+        )
+        assert (
+            client.head(asset, headers={"Accept-Encoding": "gzip"}).headers[
+                "Content-Length"
+            ]
+            == encoded.headers["Content-Length"]
+        )
+        cached = client.get(
+            asset,
+            headers={
+                "Accept-Encoding": "gzip",
+                "If-None-Match": encoded.headers["ETag"],
+            },
+        )
+        assert cached.status_code == 304
+        assert cached.headers["Vary"] == "Accept-Encoding"
+        entry = client.get("/settings/deep", headers={"Accept": "text/html"})
+        assert entry.headers["Cache-Control"] == "no-cache"
+
+
 def test_async_operation_http_acknowledges_before_completion(web):
     with TestClient(create_app(web)) as client:
         operations = client.app.state.runtime.operations
@@ -213,7 +327,36 @@ def test_async_operation_http_acknowledges_before_completion(web):
         )
         assert response.status_code == 202
         assert response.json()["state"] == "pending"
-        assert operations.execute.await_args.kwargs == {"wait": False}
+        assert operations.execute.await_args.kwargs == {"wait": False, "grace": 0}
+
+
+def test_fast_settings_can_return_confirmed_receipt_in_the_post(web):
+    async def dispatch(action, body):
+        if body["args"]["value"] == "ultrafast":
+            await asyncio.sleep(0.25)
+        return {"modelSettings": {"current": body["args"]["value"]}}
+
+    with TestClient(create_app(web)) as client:
+        runtime = client.app.state.runtime
+        runtime.operations.dispatch = dispatch
+        csrf = client.get("/api/auth").json()["csrf"]
+        for tier, code in (("priority", 200), ("ultrafast", 202)):
+            response = client.post(
+                "/api/operations",
+                headers={"X-Samaya-CSRF": csrf, "Prefer": "respond-async"},
+                json={
+                    "operationId": "speed-change-test-" + tier,
+                    "action": "command",
+                    "body": {
+                        "threadId": "t",
+                        "command": "fast",
+                        "args": {"value": tier},
+                    },
+                },
+            )
+            assert response.status_code == code
+            if code == 200:
+                assert response.json()["result"]["modelSettings"]["current"] == tier
 
 
 def test_more_than_five_screenshots_can_pass_http_operation_limit(web):
@@ -559,6 +702,25 @@ def test_usage_requires_authentication(web, path):
         app.state.runtime.connection.rpc.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "params, include_apps", [({}, True), ({"includeApps": "false"}, False)]
+)
+def test_input_catalog_can_skip_app_discovery(web, params, include_apps):
+    with TestClient(create_app(web)) as client:
+        catalog = client.app.state.runtime.catalog
+        catalog.discover = AsyncMock(
+            return_value={"cwd": "/demo", "references": [], "prompts": [], "errors": []}
+        )
+        response = client.get(
+            "/api/input-catalog", params={"threadId": "demo", **params}
+        )
+        assert response.status_code == 200
+        assert any(row["name"] == "fork" for row in response.json()["commands"])
+        catalog.discover.assert_awaited_once_with(
+            "demo", None, False, include_apps=include_apps
+        )
+
+
 def test_workspace_management_list_passes_exact_scope_and_cursor(web):
     with TestClient(create_app(web)) as client:
         runtime = client.app.state.runtime
@@ -580,6 +742,35 @@ def test_workspace_management_list_passes_exact_scope_and_cursor(web):
         runtime.sessions.threads.assert_awaited_once_with(
             archived=True, cursor="next-page", cwd="/demo/Laya"
         )
+
+
+def test_workspace_listing_continues_past_guardian_pages(web):
+    guardian = {
+        "id": "review",
+        "name": "审批记录",
+        "source": {"subAgent": {"other": "guardian"}},
+    }
+    user = {"id": "user", "name": "Guardian review", "source": "cli"}
+    child = {"id": "child", "source": {"subAgent": {"other": "worker"}}}
+    with TestClient(create_app(web)) as client:
+        queries = client.app.state.runtime.sessions
+        queries.threads = AsyncMock(
+            side_effect=[
+                {"data": [guardian], "nextCursor": "page2"},
+                {"data": [user, child, guardian], "nextCursor": "page3"},
+            ]
+        )
+        response = client.get(
+            "/api/workspaces/threads", params={"cwd": "/demo/Laya", "archived": True}
+        )
+        assert response.status_code == 200
+        assert response.json() == {"data": [user, child], "nextCursor": "page3"}
+        assert queries.threads.await_args_list == [
+            call(archived=True, cursor=None, cwd="/demo/Laya"),
+            call(archived=True, cursor="page2", cwd="/demo/Laya"),
+        ]
+        queries.children = AsyncMock(return_value=[child, {"id": guardian["id"]}])
+        assert client.get("/api/threads/user/children").json() == {"data": [child]}
 
 
 @pytest.mark.asyncio

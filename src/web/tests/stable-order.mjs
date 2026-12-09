@@ -14,6 +14,7 @@ try {
   const sidebar = page.locator("[data-sidebar-workspace]");
   const overview = page.locator(".overview-workspace");
   await expect(sidebar).toHaveCount(3);
+  await expect(overview).toHaveCount(3);
   const orders = async () => ({
     side: await sidebar.evaluateAll((ns) =>
       ns.map((n) => n.dataset.sidebarWorkspace),

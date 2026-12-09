@@ -37,6 +37,54 @@ def record(turn="current", status="inProgress"):
     }
 
 
+async def test_opened_history_prioritizes_only_unconfirmed_task(service):
+    m = service.monitor
+    m.projection.records.update(
+        opened={**record(), "confirmedAt": None}, confirmed=record()
+    )
+    for tid in ("confirmed", "missing"):
+        m.prioritize_unconfirmed(tid)
+    async with m.read_locks["opened"]:
+        m.prioritize_unconfirmed("opened")
+    assert not m.wake.is_set()
+    m.prioritize_unconfirmed("opened")
+    assert m.wake.is_set()
+    assert m.projection.refresh_queue == {"opened"}
+
+
+async def test_open_bootstrap_shares_read_and_excludes_history_and_other_requests(
+    service,
+):
+    current = record()
+    thread = {
+        **current["thread"],
+        "turns": [
+            {
+                **current["turn"],
+                "items": [{"type": "agentMessage", "text": "large history"}],
+            }
+        ],
+    }
+    service.sessions.read = AsyncMock(return_value={"thread": thread})
+    service.monitor.projection.records["child"] = {
+        "thread": {"id": "child", "parentThreadId": "a"}
+    }
+    service.decisions.pending.update(
+        relevant={"params": {"threadId": "child"}},
+        other={"params": {"threadId": "b"}},
+    )
+    summary, model_context = await asyncio.gather(
+        service.monitor.bootstrap("a"), service.sessions.latest_for_open("a")
+    )
+    service.sessions.read.assert_awaited_once_with("a", latest_only=True)
+    assert summary["generation"] == model_context["generation"] == "connection-one"
+    assert summary["record"]["turn"]["id"] == "current"
+    assert summary["record"]["turn"]["items"] == []
+    assert summary["pendingRequests"] == [service.decisions.pending["relevant"]]
+    service.monitor.projection.archived.add("a")
+    assert await service.monitor.bootstrap("a") is None
+
+
 def test_old_turn_events_cannot_resurrect_completed_task(service):
     m = service.monitor
     m.projection.records["a"] = record(status="completed")
@@ -119,22 +167,50 @@ async def test_poll_snapshot_cannot_overwrite_newer_completion(service):
     assert m.projection.records["a"]["turn"]["status"] == "interrupted"
 
 
-async def test_catalog_includes_loaded_ephemeral_and_no_filter(service):
+async def test_catalog_excludes_guardian_and_includes_loaded_ephemeral(service):
     m = service.monitor
+    guardian = {
+        "id": "review",
+        "source": {"subAgent": {"other": "guardian"}},
+        "ephemeral": False,
+    }
+    m.projection.records["review"] = {"thread": guardian}
     service.sessions.threads = AsyncMock(
         side_effect=[
-            {"data": [record()["thread"]], "nextCursor": "page2"},
+            {"data": [record()["thread"], guardian], "nextCursor": "page2"},
             {"data": [{"id": "b", "cwd": "/different", "status": {"type": "idle"}}]},
         ]
     )
     service.connection.rpc = AsyncMock(
-        side_effect=[{"data": ["a"], "nextCursor": "loaded2"}, {"data": ["ephemeral"]}]
+        side_effect=[
+            {"data": ["a", "review"], "nextCursor": "loaded2"},
+            {"data": ["ephemeral"]},
+        ]
     )
     ids = await m.catalog()
     assert ids == {"a", "b", "ephemeral"}
     assert m.initialized
     assert service.sessions.threads.await_count == 2
     assert m.loaded == {"a", "ephemeral"}
+    assert m.projection.removed == {"review"}
+    assert {r["thread"]["id"] for r in m.snapshot()["records"]} == {"a", "b"}
+
+
+async def test_loaded_guardian_discovery_skips_history_and_subscription(service):
+    m = service.monitor
+    guardian = {"id": "review", "source": {"subAgent": {"other": "guardian"}}}
+    m.loaded.add("review")
+    m.projection.records["review"] = {"thread": {"id": "review"}}
+    service.connection.rpc = AsyncMock(return_value={"thread": guardian})
+
+    await m.refresh("review")
+    await m.refresh("review")
+    assert await m.bootstrap("review") is None
+    service.connection.rpc.assert_awaited_once_with(
+        "thread/read", {"threadId": "review", "includeTurns": False}
+    )
+    assert m.projection.removed == {"review"}
+    assert not m.loaded
 
 
 async def test_monitor_cache_and_private_requests_never_enter_database(service):
@@ -180,6 +256,7 @@ async def test_steer_rejects_changed_turn_without_resubmission(service, tmp_path
             "threadId": "a",
             "expectedTurnId": "current",
             "input": [{"type": "text", "text": "extra instruction"}],
+            "clientUserMessageId": "steer-current",
         },
     )
 
