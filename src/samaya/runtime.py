@@ -9,6 +9,7 @@ from samaya.composer.catalog import InputCatalog
 from samaya.composer.commands import CommandService
 from samaya.config import Settings
 from samaya.decisions import mcp
+from samaya.decisions.async_questions import AsyncQuestions
 from samaya.decisions.service import Decisions
 from samaya.input_timing import elapsed_ms, is_user_message_start, wall_ms
 from samaya.monitoring.activity import activity_thread
@@ -33,6 +34,7 @@ class Runtime:
         )
         self.decisions = Decisions(self.connection, self.publish)
         self.sessions = SessionQueries(self.connection, store, self.decisions)
+        self.async_questions = AsyncQuestions(self.sessions, store)
         self.catalog = InputCatalog(config, self.connection, self.sessions)
         self.operations = Operations(store, self.dispatch, self.publish)
         self.monitor = Monitor(
@@ -69,6 +71,7 @@ class Runtime:
             await asyncio.gather(self.maintenance, return_exceptions=True)
         await self.titles.close()
         await self.monitor.close()
+        await self.async_questions.close()
         await self.connection.close()
         await self.operations.close()
 
@@ -82,6 +85,7 @@ class Runtime:
         # Capture unknown pending counts before discarding connection-scoped prompts.
         self.monitor.event({"method": "samaya/connection", "params": self.status()})
         self.decisions.disconnect()
+        self.async_questions.disconnect()
 
     def hide_title_thread(self, tid: str) -> None:
         self.hidden_title_threads[tid] = None
@@ -115,17 +119,32 @@ class Runtime:
         elif event.get("method") == "app/list/updated":
             self.catalog.observe_apps(event.get("params", {}))
         self.decisions.observe(event)
+        question_changed = self.async_questions.observe(method, params)
         if event.get("method") == "samaya/connection":
             event = {**event, "params": self.status()}
         await self.publish(event, bridge_at=bridge_at, received_at=received_at)
         if method in ("item/started", "item/completed"):
             await self.operations.observe_input(params)
+        if question_changed:
+            await self.notify_questions(tid)
+
+    async def notify_questions(self, tid: str) -> None:
+        await self.publish(
+            {"method": "samaya/asyncQuestionsChanged", "params": {"threadId": tid}}
+        )
 
     async def dispatch(self, action: str, body: dict) -> dict:
         if action == "command":
             return await self.commands.execute(body)
         if action == "respond":
             return await self.decisions.respond(body)
+        if action == "send" and "asyncQuestionReply" in body:
+            tid = body["threadId"]
+            text = await self.async_questions.prepare_reply(
+                tid, body["asyncQuestionReply"], body["clientUserMessageId"]
+            )
+            await self.notify_questions(tid)
+            body = {**body, "text": text, "reconcileLatest": True}
         return await self.actions.execute(action, body)
 
     async def publish(

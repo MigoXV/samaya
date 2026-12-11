@@ -18,6 +18,7 @@ GLOBAL_METHODS = {
     "thread/settings/updated",
     "samaya/connection",
     "samaya/requestChanged",
+    "samaya/asyncQuestionsChanged",
     "samaya/operation",
     "serverRequest/resolved",
     "turn/completed",

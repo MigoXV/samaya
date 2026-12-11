@@ -37,7 +37,11 @@ export function historyItem(entry: ItemEntry, confirmed?: Item): Item {
   };
 }
 export function isProcessItem(item: Item): boolean {
-  if (item.type === "agentMessage") return item.phase === "commentary";
+  if (item.type === "agentMessage")
+    return (
+      item.phase === "commentary" &&
+      !(Array.isArray(item.questions) && item.questions.length)
+    );
   return (
     !["userMessage", "reasoning", "plan", "contextCompaction"].includes(
       item.type,

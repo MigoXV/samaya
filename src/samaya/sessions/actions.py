@@ -284,7 +284,11 @@ class SessionActions:
             with input_phase("turn/start"):
                 result = await self.connection.rpc("turn/start", input_params)
             self.queries.fresh_threads.discard((self.connection.connection_id, tid))
-            if self.titles and (result.get("turn") or {}).get("id"):
+            if (
+                self.titles
+                and not b.get("asyncQuestionReply")
+                and (result.get("turn") or {}).get("id")
+            ):
                 self.titles.enqueue(thread, b.get("text") or "")
             return result
         if action == "interrupt":

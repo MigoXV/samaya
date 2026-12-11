@@ -860,7 +860,7 @@ function TurnHistory({
         merged.some(isProcessItem) &&
         !merged.some(
           (item) =>
-            (item.type === "agentMessage" && item.phase !== "commentary") ||
+            (item.type === "agentMessage" && !isProcessItem(item)) ||
             item.type === "plan",
         ) && (
           <p className="work-history-notice">

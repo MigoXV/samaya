@@ -248,6 +248,10 @@ def register_routes(application: FastAPI, config: Settings) -> None:
             ]
         }
 
+    @application.get("/api/threads/{tid}/async-questions")
+    async def async_questions(tid: str):
+        return await service().async_questions.snapshot(tid)
+
     @application.get("/api/threads/{tid}/terminals")
     async def terminals(tid: str):
         return await service().sessions.terminals(tid)

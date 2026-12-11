@@ -3,6 +3,7 @@ export type QuestionReply = {
   answer: string;
   questionItemId?: string;
 };
+export type AsyncQuestionReply = { questionItemId: string; answer: string };
 export type UserMessagePart =
   | { type: "text"; text: string }
   | { type: "replies"; replies: QuestionReply[] };

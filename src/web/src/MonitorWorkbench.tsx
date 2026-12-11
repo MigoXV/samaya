@@ -20,6 +20,7 @@ import {
   clearOperation,
   reconcileOperations,
   acceptOperationReceipt,
+  operationScope,
   type PendingOperation,
 } from "./api";
 import { DirectoryPicker, Modal, RequestForm } from "./components";
@@ -73,6 +74,7 @@ import type { InputReference, SlashCommand } from "./composer-model";
 import { shellInput } from "./composer-model";
 import { rememberPrompt } from "./prompt-history";
 import { rowOffsets, visibleRange } from "./rowGeometry";
+import { AsyncQuestionQueue } from "./AsyncQuestionQueue";
 
 const TaskOverview = lazy(() =>
   import("./TaskOverview").then((module) => ({ default: module.TaskOverview })),
@@ -833,20 +835,24 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       attachments?: InputAttachments;
     },
   ) {
-    const scope = String(body.requestKey || body.threadId || "create");
+    const scope = operationScope(body);
     if (submitting.current.has(scope)) return null;
     submitting.current.add(scope);
-    if ((action === "send" || action === "steer") && body.threadId)
+    if (
+      (action === "send" || action === "steer") &&
+      body.threadId &&
+      !body.asyncQuestionReply
+    )
       window.dispatchEvent(
         new CustomEvent("samaya:follow-thread", { detail: body.threadId }),
       );
     setInFlightScopes((old) => [...old, scope]);
-    setBusy(scope);
+    if (!body.asyncQuestionReply) setBusy(scope);
     if (!options?.localFeedback) {
       setError("");
       setNotice("");
     }
-    operationError.current = "";
+    if (!body.asyncQuestionReply) operationError.current = "";
     let released = false;
     const release = () => {
       if (released) return;
@@ -895,7 +901,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       }
       return result;
     } catch (e) {
-      operationError.current = String(e);
+      if (!body.asyncQuestionReply) operationError.current = String(e);
       if (!options?.localFeedback) {
         setFeedbackThread(String(body.threadId || ""));
         setError(String(e));
@@ -933,11 +939,12 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
     const resolved = (event: Event) => {
       const { entry, receipt } = (
         event as CustomEvent<{
-          entry: { scope: string; threadId?: string };
+          entry: PendingOperation;
           receipt: Receipt;
         }>
       ).detail;
-      if (submitting.current.has(entry.scope)) return;
+      if (submitting.current.has(entry.scope) || entry.asyncQuestionItemId)
+        return;
       if (receipt.state === "failed") {
         setFeedbackThread(entry.threadId || "");
         setError(
@@ -2113,12 +2120,33 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           ))}
                       </ReadingSurface>
                       <div className="detail-footer">
+                        <AsyncQuestionQueue
+                          key={`questions:${selected}`}
+                          threadId={selected}
+                          connected={!!connected}
+                          editable={
+                            selectedRecord.thread.canAcceptDirectInput !== false
+                          }
+                          send={(asyncQuestionReply) =>
+                            run(
+                              "send",
+                              {
+                                threadId: selected,
+                                expectedTurnId: selectedRecord.turn?.id || null,
+                                asyncQuestionReply,
+                              },
+                              { throwOnError: true, localFeedback: true },
+                            )
+                          }
+                        />
                         <TaskComposer
                           key={selected}
                           record={selectedRecord}
                           initialModelSettings={opening.modelSettings}
                           pending={receipts.filter(
-                            (entry) => entry.threadId === selected,
+                            (entry) =>
+                              entry.threadId === selected &&
+                              !entry.asyncQuestionItemId,
                           )}
                           connected={!!connected}
                           busy={
