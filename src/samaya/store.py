@@ -41,6 +41,10 @@ class Store:
             thread_id TEXT, turn_id TEXT, item_id TEXT, operation_id TEXT NOT NULL,
             PRIMARY KEY(thread_id, turn_id, item_id)
         );
+        CREATE TABLE IF NOT EXISTS async_question_replies(
+            thread_id TEXT NOT NULL, question_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+            PRIMARY KEY(thread_id, question_id)
+        );
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT, created REAL);
         CREATE TABLE IF NOT EXISTS event_turns(
             id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, started INTEGER NOT NULL
@@ -173,6 +177,28 @@ class Store:
                 "INSERT OR REPLACE INTO plan_executions VALUES (?,?,?,?)",
                 (*identity, key),
             )
+
+    def question_reply_states(self, tid: str) -> dict[str, str]:
+        return dict(
+            self.db.execute(
+                "SELECT q.question_id, CASE o.state WHEN 'pending' THEN 'sending' "
+                "WHEN 'succeeded' THEN 'sent' ELSE 'uncertain' END "
+                "FROM async_question_replies q JOIN operations o ON o.id=q.operation_id "
+                "WHERE q.thread_id=? AND o.state!='failed'",
+                (tid,),
+            )
+        )
+
+    def claim_question_reply(self, tid: str, identity: str, operation_id: str) -> None:
+        with self.db:
+            changed = self.db.execute(
+                "INSERT INTO async_question_replies VALUES (?,?,?) "
+                "ON CONFLICT(thread_id,question_id) DO UPDATE SET operation_id=excluded.operation_id "
+                "WHERE (SELECT state FROM operations WHERE id=async_question_replies.operation_id)='failed'",
+                (tid, identity, operation_id),
+            )
+            if not changed.rowcount:
+                raise ValueError("此问题已有答复正在核对")
 
     def token_usage(self, thread_id: str) -> dict | None:
         row = self.db.execute(

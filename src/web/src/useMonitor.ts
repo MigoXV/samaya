@@ -199,6 +199,7 @@ export function useMonitor(deferSnapshot = false) {
         touch();
         const snapshot = JSON.parse((e as MessageEvent).data);
         notificationFloor = snapshot.cursor ?? current.current?.cursor ?? 0;
+        window.dispatchEvent(new Event("samaya:async-questions"));
         setRecovering(true);
         if (deferred.current) snapshotPending.current = true;
         else void refresh();
@@ -269,6 +270,17 @@ export function useMonitor(deferSnapshot = false) {
               }),
             );
         }
+        if (
+          event.params?.threadId &&
+          (event.method === "samaya/asyncQuestionsChanged" ||
+            (event.method === "samaya/operation" &&
+              event.params.asyncQuestionItemId))
+        )
+          window.dispatchEvent(
+            new CustomEvent("samaya:async-questions", {
+              detail: event.params.threadId,
+            }),
+          );
         if (
           event.method === "turn/started" &&
           Number(e.lastEventId) > notificationFloor

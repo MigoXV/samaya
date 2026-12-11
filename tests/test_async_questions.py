@@ -1,0 +1,255 @@
+import asyncio
+import json
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from samaya.config import Settings
+from samaya.decisions.async_questions import REPLY_TAG, answered_questions, question_id
+from samaya.runtime import Runtime
+from samaya.store import Store
+from samaya.web.app import create_app
+from samaya.web.events import scoped_event
+
+
+def question(item_id, *titles):
+    return {
+        "id": item_id,
+        "type": "agentMessage",
+        "delivery": "async",
+        "questions": [
+            {"title": title, "options": ["保留", "调整"]} for title in titles
+        ],
+    }
+
+
+def reply_item(source, index=0):
+    body = [
+        {
+            "questionItemId": question_id(source, index),
+            "question": "问题",
+            "answer": "保留",
+        }
+    ]
+    text = f"<{REPLY_TAG}>\n{json.dumps(body, ensure_ascii=False)}\n</{REPLY_TAG}>"
+    return {
+        "id": "reply",
+        "type": "userMessage",
+        "content": [{"type": "text", "text": text}],
+    }
+
+
+def event(tid, turn_id, item, method="item/completed"):
+    return {
+        "method": method,
+        "params": {"threadId": tid, "turnId": turn_id, "item": item},
+    }
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    store = Store(tmp_path)
+    runtime = Runtime(Settings(data_dir=tmp_path), store)
+    runtime.connection.connected = Mock()
+    runtime.connection.state = "connected"
+    runtime.connection.connection_id = "first"
+    runtime.sessions.join = AsyncMock()
+    yield runtime
+    store.close()
+
+
+async def test_restore_merges_pages_live_questions_and_external_answers(runtime):
+    requested, unblock = asyncio.Event(), asyncio.Event()
+    older = question("older", "旧问题", "同名问题")
+    newer = question("newer", "同名问题")
+    saved = reply_item("older", 0)
+
+    async def page(tid, cursor, *, items_view):
+        assert tid == "thread" and items_view == "full"
+        if cursor is None:
+            return {
+                "data": [{"id": "new", "items": [newer, saved]}],
+                "nextCursor": "old",
+            }
+        requested.set()
+        await unblock.wait()
+        return {"data": [{"id": "old", "items": [older]}], "nextCursor": None}
+
+    runtime.sessions.turns = AsyncMock(side_effect=page)
+    first = asyncio.create_task(runtime.async_questions.snapshot("thread"))
+    await requested.wait()
+    second = asyncio.create_task(runtime.async_questions.snapshot("thread"))
+    latest = event("thread", "new", question("latest", "后来提问"))
+    await runtime.receive(latest)
+    await runtime.receive(latest)
+    await runtime.receive(event("thread", "new", reply_item("newer"), "item/started"))
+    await runtime.receive(
+        {
+            "method": "turn/completed",
+            "params": {
+                "threadId": "thread",
+                "turn": {"id": "new", "status": "completed"},
+            },
+        }
+    )
+    unblock.set()
+    restored, reloaded = await asyncio.gather(first, second)
+    assert restored == reloaded
+    assert [q["questionItemId"] for q in restored["data"]] == [
+        question_id("older", 1),
+        question_id("latest", 0),
+    ]
+    assert runtime.sessions.turns.await_count == 2
+    assert runtime.sessions.join.await_count == 1
+    notices = [
+        row["data"]
+        for row in runtime.store.events(0)
+        if row["data"]["method"] == "samaya/asyncQuestionsChanged"
+    ]
+    assert len(notices) == 1
+    assert scoped_event(notices[0], "global", None, None) == notices[0]
+
+    runtime.disconnected()
+    runtime.connection.connection_id = "second"
+    runtime.sessions.turns = AsyncMock(
+        return_value={
+            "data": [{"id": "new", "items": [older, saved, newer, reply_item("newer")]}]
+        }
+    )
+    recovered = await runtime.async_questions.snapshot("thread")
+    assert [q["questionItemId"] for q in recovered["data"]] == [question_id("older", 1)]
+
+
+@pytest.mark.parametrize("active", [True, False])
+async def test_async_reply_uses_current_turn_or_starts_one_and_waits_for_native_confirmation(
+    runtime, tmp_path, active
+):
+    source = question("native-call", "选哪个？")
+    runtime.sessions.turns = AsyncMock(
+        return_value={"data": [{"id": "origin", "items": [source]}]}
+    )
+    runtime.sessions.read = AsyncMock(
+        return_value={
+            "thread": {
+                "id": "thread",
+                "cwd": str(tmp_path),
+                "canAcceptDirectInput": True,
+                "turns": [
+                    {"id": "latest", "status": "inProgress" if active else "completed"}
+                ],
+            }
+        }
+    )
+    native = AsyncMock(
+        return_value={"turnId": "latest"} if active else {"turn": {"id": "next"}}
+    )
+    runtime.connection.rpc = native
+    body = {
+        "threadId": "thread",
+        "expectedTurnId": "origin",
+        "asyncQuestionReply": {
+            "questionItemId": question_id("native-call", 0),
+            "answer": " 自己的答案 ",
+        },
+    }
+    first = await runtime.operations.execute("answer-once", "send", body)
+    assert first["state"] == "succeeded"
+    assert (await runtime.async_questions.snapshot("thread"))["data"][0][
+        "state"
+    ] == "sent"
+    duplicate = await runtime.operations.execute("different-tab", "send", body)
+    assert duplicate["state"] == "failed"
+    native.assert_awaited_once()
+    method, args = native.await_args.args
+    assert method == ("turn/steer" if active else "turn/start")
+    assert args.get("expectedTurnId") == ("latest" if active else None)
+    assert args["clientUserMessageId"] == "answer-once"
+    envelope = args["input"][0]["text"]
+    assert json.loads(envelope.splitlines()[1]) == [
+        {
+            "questionItemId": question_id("native-call", 0),
+            "question": "选哪个？",
+            "answer": "自己的答案",
+        }
+    ]
+    assert answered_questions(f"```xml\n{envelope}\n```") == set()
+    assert answered_questions(envelope) == {question_id("native-call", 0)}
+    await runtime.receive(event("thread", "next", reply_item("native-call")))
+    assert await runtime.async_questions.snapshot("thread") == {"data": []}
+
+
+async def test_reply_rejection_can_retry_and_transport_failure_keeps_claim(
+    runtime, tmp_path
+):
+    runtime.sessions.turns = AsyncMock(
+        return_value={"data": [{"id": "origin", "items": [question("call", "提问")]}]}
+    )
+    runtime.sessions.read = AsyncMock(
+        return_value={"thread": {"id": "t", "cwd": str(tmp_path), "turns": []}}
+    )
+    native = AsyncMock(
+        side_effect=[ValueError("明确拒绝"), ConnectionError("transport closed")]
+    )
+    runtime.connection.rpc = native
+    body = {
+        "threadId": "t",
+        "expectedTurnId": None,
+        "asyncQuestionReply": {
+            "questionItemId": question_id("call", 0),
+            "answer": "保留",
+        },
+    }
+    assert (await runtime.operations.execute("failed", "send", body))[
+        "state"
+    ] == "failed"
+    assert (await runtime.async_questions.snapshot("t"))["data"][0]["state"] == "open"
+    assert (await runtime.operations.execute("uncertain", "send", body))[
+        "state"
+    ] == "uncertain"
+    assert (await runtime.async_questions.snapshot("t"))["data"][0][
+        "state"
+    ] == "uncertain"
+    assert (await runtime.operations.execute("duplicate", "send", body))[
+        "state"
+    ] == "failed"
+    assert native.await_count == 2
+
+
+def test_pending_reply_claim_is_restored_on_restart(tmp_path):
+    store = Store(tmp_path)
+    identity = question_id("call", 0)
+    assert store.reserve("pending", {"action": "send"})[0]
+    store.claim_question_reply("t", identity, "pending")
+    store.close()
+    store = Store(tmp_path)
+    try:
+        assert store.question_reply_states("t") == {identity: "uncertain"}
+        assert store.question_reply_states("other") == {}
+    finally:
+        store.close()
+
+
+def test_thread_question_endpoint_obeys_existing_auth_and_thread_scope(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(Runtime, "start", AsyncMock())
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("Samaya")
+    config = Settings(
+        data_dir=tmp_path / "data",
+        dist=dist,
+        token="test-queue-token",
+        secure_cookie=False,
+    )
+    with TestClient(create_app(config)) as client:
+        runtime = client.app.state.runtime
+        runtime.async_questions.snapshot = AsyncMock(return_value={"data": []})
+        path = "/api/threads/demo/async-questions"
+        assert client.get(path).status_code == 401
+        assert (
+            client.post("/api/login", json={"token": config.token}).status_code == 200
+        )
+        assert client.get(path).json() == {"data": []}
+        runtime.async_questions.snapshot.assert_awaited_once_with("demo")

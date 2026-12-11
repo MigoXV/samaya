@@ -7,6 +7,7 @@ import {
   type InputAttachments,
 } from "./input-delivery";
 import type { Receipt } from "./types";
+import type { AsyncQuestionReply } from "./question-reply";
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -47,7 +48,15 @@ export type PendingOperation = {
   scope: string;
   accepted?: boolean;
   uncertain?: boolean;
+  asyncQuestionItemId?: string;
 };
+
+export function operationScope(body: Record<string, unknown>) {
+  const question = body.asyncQuestionReply as AsyncQuestionReply | undefined;
+  return question?.questionItemId
+    ? `question:${body.threadId}:${question.questionItemId}`
+    : String(body.requestKey || body.threadId || "create");
+}
 export function pendingOperations(): PendingOperation[] {
   const legacy = localStorage.getItem("samaya.pending");
   if (legacy) {
@@ -91,7 +100,7 @@ export function acceptOperationReceipt(receipt: Receipt): boolean {
     (p) => p.operationId === receipt.operationId,
   );
   if (!entry) return false;
-  if (entry.threadId)
+  if (entry.threadId && !entry.asyncQuestionItemId)
     updateInputDelivery(entry.threadId, receipt.operationId, receipt.state);
   if (receipt.state === "uncertain") {
     if (
@@ -165,7 +174,8 @@ async function performOperation(
   onAccepted?: () => void,
   attachments?: InputAttachments,
 ): Promise<Receipt> {
-  const scope = String(body.requestKey || body.threadId || "create");
+  const scope = operationScope(body);
+  const question = body.asyncQuestionReply as AsyncQuestionReply | undefined;
   const submit = async () => {
     const operationId =
       crypto.randomUUID?.() ||
@@ -177,9 +187,12 @@ async function performOperation(
       action,
       threadId: body.threadId as string | undefined,
       scope,
+      asyncQuestionItemId: question?.questionItemId,
     };
     const inputThread =
-      action === "send" || action === "steer" ? entry.threadId : undefined;
+      !question && (action === "send" || action === "steer")
+        ? entry.threadId
+        : undefined;
     localStorage.setItem(
       "samaya.operation." + operationId,
       JSON.stringify(entry),
@@ -311,7 +324,7 @@ async function performOperation(
         clearOperation(operationId);
         throw error;
       }
-      if (inputThread)
+      if (inputThread || question)
         acceptOperationReceipt({
           operationId,
           state: "uncertain",

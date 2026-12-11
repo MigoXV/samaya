@@ -1,0 +1,51 @@
+.async-question-queue {
+  width: 100%;
+  max-width: var(--composer-width, 720px);
+  margin: 0 auto 8px;
+  min-width: 0;
+}
+
+.monitor-shell .async-question-toggle {
+  min-height: 32px;
+  padding: 3px 8px;
+}
+
+.async-question-queue .async-question-form {
+  max-width: none;
+  max-height: min(50dvh, 30rem);
+  overflow: auto;
+  margin-block: 6px 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--av-radius-md);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.async-question-form button[type="submit"] {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.async-question-custom {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.async-question-custom textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--av-radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  resize: vertical;
+}
+
+.async-question-status {
+  color: var(--text-secondary);
+  font-size: 13px;
+}

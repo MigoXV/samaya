@@ -11,6 +11,7 @@ from openai_codex.errors import JsonRpcError
 
 from samaya.composer.files import file_ids
 from samaya.composer.images import message_inputs
+from samaya.decisions.async_questions import native_question_id
 from samaya.input_timing import input_phases
 from samaya.store import Store
 
@@ -66,7 +67,20 @@ class Operations:
             raise ValueError("无效的输入响应")
         if action == "plan_execute" and not isinstance(body.get("clearContext"), bool):
             raise ValueError("缺少计划执行方式")
-        if action in ("send", "steer"):
+        if "asyncQuestionReply" in body:
+            reply = body["asyncQuestionReply"]
+            if (
+                action != "send"
+                or not isinstance(reply, dict)
+                or not native_question_id(reply.get("questionItemId"))
+                or not isinstance(reply.get("answer"), str)
+                or not reply["answer"].strip()
+                or any(
+                    body.get(key) for key in ("text", "images", "files", "references")
+                )
+            ):
+                raise ValueError("无效的异步问题答复")
+        elif action in ("send", "steer"):
             uploaded = file_ids(body.get("files", []))
             message_inputs(
                 body.get("text", ""), body.get("images", []), allow_empty=bool(uploaded)
@@ -227,6 +241,15 @@ class Operations:
                     "threadId": body.get("threadId")
                     or receipt.get("result", {}).get("threadId"),
                     "action": action,
+                    **(
+                        {
+                            "asyncQuestionItemId": body["asyncQuestionReply"][
+                                "questionItemId"
+                            ]
+                        }
+                        if "asyncQuestionReply" in body
+                        else {}
+                    ),
                 },
             }
         )
