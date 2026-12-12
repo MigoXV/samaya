@@ -381,6 +381,8 @@ export async function install(context, state) {
       if (!receipts.has(p.split("/").at(-1))) status = 404;
     } else if (p.endsWith("/summary"))
       body = { diff: null, notice: "演示：当前连接未收到汇总差异。" };
+    else if (p.endsWith("/async-questions") && method === "GET")
+      body = { data: [] };
     else if (p.endsWith("/items"))
       body = {
         data: [

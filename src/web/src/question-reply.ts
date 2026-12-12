@@ -55,3 +55,28 @@ export function userMessageParts(text: string): UserMessagePart[] {
     parts.push({ type: "text", text: text.slice(cursor) });
   return parts.filter((part) => part.type !== "text" || part.text.trim());
 }
+
+export type NativeQuestion = { title: string; options?: string[] };
+export function questionIdentity(item: string, index: number) {
+  return JSON.stringify(["request_user_input_async", item, index]);
+}
+
+// Only replace whole native question blocks, in source order. Never interpret
+// ordinary Markdown lists as questions or discard surrounding commentary.
+export function questionParts(text: string, questions: NativeQuestion[]) {
+  const parts: (string | number)[] = [];
+  const raw = text.replace(/\r\n/g, "\n");
+  let cursor = 0;
+  for (const [index, question] of questions.entries()) {
+    if (typeof question?.title !== "string" || !question.title.trim()) continue;
+    const options = Array.isArray(question.options) ? question.options : [];
+    const block = [question.title, ...options.map((o) => `- ${o}`)].join("\n");
+    const start = ("\n" + raw + "\n").indexOf("\n" + block + "\n", cursor);
+    if (start < 0) return null;
+    if (start > cursor) parts.push(raw.slice(cursor, start));
+    parts.push(index);
+    cursor = start + block.length;
+  }
+  if (cursor < raw.length) parts.push(raw.slice(cursor));
+  return parts;
+}

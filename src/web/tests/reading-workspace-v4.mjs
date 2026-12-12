@@ -125,7 +125,7 @@ for (const theme of ["vallum", "abyssus"]) {
   await expect
     .poll(() => page.locator(".detail-scroll").evaluate((el) => el.scrollTop))
     .toBe(returnScroll);
-  await expect(input).toHaveValue("草稿保留，不提交");
+  await expect(input).toHaveText("草稿保留，不提交");
   await page.getByRole("button", { name: "改动与产物", exact: true }).click();
   await expect
     .poll(() => page.locator(".detail-scroll").evaluate((el) => el.scrollTop))
@@ -138,7 +138,7 @@ for (const theme of ["vallum", "abyssus"]) {
       .fill(state.records[id].thread.name);
     await page.locator(".palette-results button").first().click();
   }
-  await expect(input).toHaveValue("草稿保留，不提交");
+  await expect(input).toHaveText("草稿保留，不提交");
   await expect
     .poll(() =>
       page
@@ -169,7 +169,7 @@ for (const theme of ["vallum", "abyssus"]) {
       await page.locator(".task-sidebar-toggle").click();
       await expect(page.locator(".monitor-nav")).toBeVisible();
       await page.keyboard.press("Escape");
-      await expect(page.locator(".monitor-nav")).toBeVisible();
+      await expect(page.locator(".monitor-nav")).toBeHidden();
       await expect(page.locator(".task-sidebar-toggle")).toBeFocused();
     }
     expect(

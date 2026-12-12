@@ -56,9 +56,6 @@ export function PlanActions({
       const path = `/threads/${encodeURIComponent(tid)}`;
       const signal = attempt.signal;
       const history = api<PlanHistory>(`${path}/latest-plan`, { signal });
-      const settings = api<ModeSettings>(`${path}/mode-settings`, {
-        signal,
-      }).catch(() => null);
       void history.then(
         async ({ latestTurnId, plan: found }) => {
           if (signal.aborted) return;
@@ -79,7 +76,14 @@ export function PlanActions({
             },
           );
           setPlan(next);
-          const native = await settings;
+          // The composer already reads the mode. Only recheck it here for a
+          // plan that could actually be executed against the latest turn.
+          const native =
+            next && !next.execution && next.turnId === latestTurnId
+              ? await api<ModeSettings>(`${path}/mode-settings`, {
+                  signal,
+                }).catch(() => null)
+              : null;
           if (signal.aborted) return;
           setVerified(
             native && native.expectedTurnId === latestTurnId

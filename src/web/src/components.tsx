@@ -1,3 +1,4 @@
+import { InlineQuestions } from "./AsyncQuestionQueue";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { CopyButton } from "./CopyButton";
 import { ToolSummary } from "./ToolSummary";
@@ -128,11 +129,13 @@ export function DirectoryPicker({
 function AgentReply({
   item,
   threadId,
+  turnId,
   showAuthor,
   copyText,
 }: {
   item: Item;
   threadId?: string;
+  turnId?: string;
   showAuthor: boolean;
   copyText?: string;
 }) {
@@ -140,7 +143,18 @@ function AgentReply({
     <section className="message agent-reply">
       {showAuthor && <div className="sr-only">Codex</div>}
       <div className="agent-reply-body">
-        <ReplyContent text={item.text || ""} threadId={threadId} />
+        {turnId && Array.isArray(item.questions) && item.questions.length ? (
+          <InlineQuestions
+            itemId={item.id}
+            turnId={turnId}
+            questions={item.questions}
+            text={item.text || ""}
+          >
+            {(text) => <ReplyContent text={text} threadId={threadId} />}
+          </InlineQuestions>
+        ) : (
+          <ReplyContent text={item.text || ""} threadId={threadId} />
+        )}
         {copyText !== undefined && (
           <div className="response-actions">
             <CopyButton label="复制本轮回复" getText={() => copyText} />
@@ -154,12 +168,14 @@ function AgentReply({
 export function ItemView({
   item,
   threadId,
+  turnId,
   progress,
   showAgentAuthor = true,
   agentCopyText,
 }: {
   item: Item;
   threadId?: string;
+  turnId?: string;
   progress?: string;
   showAgentAuthor?: boolean;
   agentCopyText?: string;
@@ -172,6 +188,7 @@ export function ItemView({
       <AgentReply
         item={item}
         threadId={threadId}
+        turnId={turnId}
         showAuthor={showAgentAuthor}
         copyText={agentCopyText}
       />

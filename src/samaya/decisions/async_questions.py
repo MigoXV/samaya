@@ -249,13 +249,30 @@ class AsyncQuestions:
     async def snapshot(self, tid: str) -> dict:
         queue = await self._queue(tid)
         operations = self.store.question_reply_states(tid)
+        hidden = queue.answered | self.store.skipped_questions(tid)
+        # A successful start/steer already owns this answer. The native
+        # userMessage can arrive much later and still reconciles independently.
+        hidden.update(key for key, state in operations.items() if state == "sent")
         return {
             "data": [
                 {**entry, "state": operations.get(identity, "open")}
                 for identity, entry in queue.questions.items()
-                if identity not in queue.answered
+                if identity not in hidden
             ]
         }
+
+    async def skip(self, tid: str, question_item_id: str) -> bool:
+        identity = native_question_id(question_item_id)
+        if not identity:
+            raise ValueError("无效的异步提问编号")
+        queue = await self._queue(tid)
+        if identity not in queue.questions:
+            raise ValueError("此问题不属于当前会话")
+        if identity in queue.answered or identity in self.store.skipped_questions(tid):
+            return False
+        if self.store.question_reply_states(tid).get(identity) in ("sending", "sent"):
+            raise ValueError("此问题的答复已提交")
+        return self.store.skip_question(tid, identity)
 
     async def prepare_reply(self, tid: str, reply: dict, operation_id: str) -> str:
         queue = await self._queue(tid)

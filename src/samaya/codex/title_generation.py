@@ -119,6 +119,8 @@ async def collect_title(adapter: Adapter, thread_id: str, turn_id: str) -> str:
     response = ""
     while True:
         event = await adapter.event()
+        if isinstance(event, list):  # Only completed messages supply a title.
+            continue
         params = event.get("params", {})
         if params.get("threadId") != thread_id:
             continue

@@ -32,6 +32,10 @@ class BrowserTitle(BaseModel):
     browserTitle: str = Field(max_length=80)
 
 
+class AsyncQuestionSkip(BaseModel):
+    questionItemId: str = Field(min_length=1, max_length=1024)
+
+
 def register_routes(application: FastAPI, config: Settings) -> None:
     def service() -> Runtime:
         return application.state.runtime
@@ -251,6 +255,13 @@ def register_routes(application: FastAPI, config: Settings) -> None:
     @application.get("/api/threads/{tid}/async-questions")
     async def async_questions(tid: str):
         return await service().async_questions.snapshot(tid)
+
+    @application.post("/api/threads/{tid}/async-questions/skip")
+    async def skip_async_question(tid: str, body: AsyncQuestionSkip):
+        runtime = service()
+        if await runtime.async_questions.skip(tid, body.questionItemId):
+            await runtime.notify_questions(tid)
+        return {"ok": True}
 
     @application.get("/api/threads/{tid}/terminals")
     async def terminals(tid: str):

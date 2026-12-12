@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from openai_codex import AsyncCodex, CodexConfig
 from pydantic import BaseModel, ConfigDict
 
+from samaya.input_timing import is_user_message_start, wall_ms
+
 
 class ProtocolObject(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -82,15 +84,24 @@ class Adapter:
         )
         return response.model_dump(by_alias=True)
 
-    async def event(self) -> dict:
+    def _read_event(self) -> dict | list[dict]:
+        notification = self.sdk._client._sync.next_notification()
+        if notification.method == "samaya/deltas":
+            return notification.payload.params["events"]
+        if notification.method != "samaya/event":
+            raise RuntimeError("Unexpected SDK transport notification")
+        event = notification.payload.params
+        if is_user_message_start(event):
+            # Timestamp in the reader thread, before scheduling the web loop.
+            event["_samayaDequeuedAtMs"] = wall_ms()
+        return event
+
+    async def event(self) -> dict | list[dict]:
         if self.event_reader is None:
             self.event_reader = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="samaya-events"
             )
         # The SDK's asynchronous notification waiter uses the same executor as RPCs.
-        notification = await asyncio.get_running_loop().run_in_executor(
-            self.event_reader, self.sdk._client._sync.next_notification
+        return await asyncio.get_running_loop().run_in_executor(
+            self.event_reader, self._read_event
         )
-        if notification.method != "samaya/event":
-            raise RuntimeError("Unexpected SDK transport notification")
-        return notification.payload.params

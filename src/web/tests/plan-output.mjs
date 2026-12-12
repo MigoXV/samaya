@@ -107,7 +107,13 @@ try {
   });
   const second = p.locator('[data-item-id="second-plan"]');
   await expect(second).toBeVisible();
+  const beforeEnd = reads;
   await emit("turn/completed", { turn: { id: "turn-5", status: "completed" } });
+  record.turn.status = "completed";
+  record.thread.status = { type: "idle" };
+  await broadcast();
+  // Even the first read after the terminal event can still omit the final item.
+  await expect.poll(() => reads).toBeGreaterThan(beforeEnd);
   await expect(second).toContainText("正在生成");
   // If item/completed was missed, the authoritative final turn read replaces the draft.
   items = [
@@ -115,9 +121,6 @@ try {
     final,
     { id: "second-plan", type: "plan", text: "第二个计划的完整最终内容。" },
   ];
-  record.turn.status = "completed";
-  record.thread.status = { type: "idle" };
-  await broadcast();
   await expect(second).toContainText("完整最终内容");
   await expect(second).not.toContainText("正在生成");
   await expect(p.locator(".execution-plan")).toHaveCount(2);

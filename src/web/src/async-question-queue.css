@@ -10,21 +10,79 @@
   padding: 3px 8px;
 }
 
-.async-question-queue .async-question-form {
+.monitor-shell .async-question-form.decision-request {
+  --question-border: var(--border);
   max-width: none;
-  max-height: min(50dvh, 30rem);
-  overflow: auto;
+  width: 100%;
+  min-width: 0;
+  scroll-margin-block: 12px;
   margin-block: 6px 8px;
   padding: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--question-border);
   border-radius: var(--av-radius-md);
-  background: var(--surface);
+  background: var(--bg-primary);
   overflow-wrap: anywhere;
 }
 
-.async-question-form button[type="submit"] {
-  align-self: flex-start;
-  flex-shrink: 0;
+[data-theme="abyssus"] .monitor-shell .async-question-form.decision-request {
+  --question-border: var(--accent-muted);
+}
+
+.async-question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.monitor-shell .async-question-actions button {
+  min-height: 36px;
+}
+
+.monitor-shell .async-question-form .async-question-skip {
+  color: var(--text-secondary);
+}
+
+[data-theme="abyssus"]
+  .monitor-shell
+  .async-question-form
+  .async-question-submit {
+  border: 1px solid var(--question-border);
+  background: transparent;
+  color: var(--text-primary);
+}
+
+[data-theme="abyssus"]
+  .monitor-shell
+  .async-question-form
+  .async-question-submit:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+[data-theme="abyssus"]
+  .monitor-shell
+  .async-question-form
+  .async-question-submit:disabled {
+  color: var(--text-secondary);
+}
+
+.async-question-choice-mark {
+  flex: 0 0 18px;
+  height: 18px;
+  pointer-events: none;
+  background: var(--text-secondary);
+  mask: url("/figma/decision-circle.svg") center / contain no-repeat;
+}
+
+.async-question-form input:checked + .async-question-choice-mark {
+  background: var(--accent-strong);
+  mask-image: url("/figma/decision-check.svg");
+}
+
+[data-theme="abyssus"]
+  .async-question-form
+  input:checked
+  + .async-question-choice-mark {
+  background: var(--accent-muted);
 }
 
 .async-question-custom {
@@ -35,10 +93,10 @@
   color: var(--text-secondary);
 }
 
-.async-question-custom textarea {
+.async-question-form .async-question-custom textarea {
   width: 100%;
   padding: 6px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--question-border);
   border-radius: var(--av-radius-sm);
   background: var(--bg-primary);
   color: var(--text-primary);
