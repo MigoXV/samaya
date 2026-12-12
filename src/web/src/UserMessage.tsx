@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { AsyncQuestionContext } from "./async-question-context";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import type { Item } from "./types";
 import { FileText } from "lucide-react";
 import { fileMessage } from "./file-message";
@@ -17,6 +18,7 @@ export function UserMessage({ item }: { item: Item }) {
     item.content?.map((c) => c.text || "").join("\n") || item.text || "",
   );
   const parts = userMessageParts(text);
+  const originals = useContext(AsyncQuestionContext)?.originals;
   const images =
     item.content?.flatMap(({ type, url }) =>
       type === "image" &&
@@ -82,10 +84,13 @@ export function UserMessage({ item }: { item: Item }) {
           >
             {part.replies.map((reply, replyIndex) => (
               <div className="question-reply-pair" key={replyIndex}>
-                <div className="question-reply-question">
-                  <div className="sr-only">Codex 提问</div>
-                  <div className="prose">{reply.question}</div>
-                </div>
+                {(!reply.questionItemId ||
+                  !originals?.has(reply.questionItemId)) && (
+                  <div className="question-reply-question">
+                    <div className="sr-only">Codex 提问</div>
+                    <div className="prose">{reply.question}</div>
+                  </div>
+                )}
                 <MessageText text={reply.answer} label="你 · 已回答" />
               </div>
             ))}

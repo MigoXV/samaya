@@ -25,6 +25,7 @@ export function ReadingSurface({
     let prepend: { top: number; height: number } | null = null;
     let anchor: { node: HTMLElement; y: number } | null = null;
     let frame = 0;
+    let pinnedTop: number | undefined;
     follow.current = target === Infinity;
     const distance = () =>
       Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
@@ -64,6 +65,7 @@ export function ReadingSurface({
         prepend = null;
       } else if (follow.current) {
         el.scrollTop = el.scrollHeight;
+        pinnedTop = el.scrollTop;
       } else if (restoring) {
         el.scrollTop = target;
         if (el.scrollHeight - el.clientHeight >= target) restoring = false;
@@ -89,7 +91,14 @@ export function ReadingSurface({
     };
     const scroll = () => {
       if (!restoring && !prepend) {
+        // A send receipt or question count can shrink the viewport before
+        // the scroll event from our own jump arrives. The reader hasn't moved.
+        if (follow.current && el.scrollTop === pinnedTop && distance() > 32) {
+          restore();
+          return;
+        }
         follow.current = distance() <= 32;
+        pinnedTop = follow.current ? el.scrollTop : undefined;
         positions.set(key, follow.current ? Infinity : el.scrollTop);
         if (!follow.current) captureAnchor();
       }

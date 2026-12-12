@@ -1274,6 +1274,11 @@
     margin-left: auto;
   }
 }
+@media (max-width: 359px) {
+  .task-heading > button:is(.global-pending, .workspace-exceptions) {
+    padding-inline: 4px;
+  }
+}
 
 .copy-control {
   position: relative;

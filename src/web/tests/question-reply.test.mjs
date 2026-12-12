@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { userMessageParts } from "../src/question-reply.ts";
+import { questionParts, userMessageParts } from "../src/question-reply.ts";
 
 const reply = {
   question: "请重新连接 Figma。",
@@ -39,5 +39,27 @@ test("坏 JSON、未知结构、不完整标签和代码示例原样保留", () 
       `\`\`\`xml\n${envelope([reply])}\n\`\`\`\n${envelope([reply])}`,
     ).at(-1).type,
     "replies",
+  );
+});
+
+test("按完整原文和序号匹配两道同名题，保留前后说明和普通列表", () => {
+  const questions = [
+    { title: "选哪个？", options: ["甲", "乙"] },
+    { title: "选哪个？" },
+  ];
+  assert.deepEqual(
+    questionParts(
+      "前言\r\n选哪个？\r\n- 甲\r\n- 乙\r\n\r\n选哪个？\r\n后文\r\n- 列表",
+      questions,
+    ),
+    ["前言\n", 0, "\n\n", 1, "\n后文\n- 列表"],
+  );
+  assert.equal(
+    questionParts("选哪个？\n- 丙\n- 乙\n选哪个？", questions),
+    null,
+  );
+  assert.equal(
+    questionParts("前言里提到选哪个？", [{ title: "选哪个？" }]),
+    null,
   );
 });

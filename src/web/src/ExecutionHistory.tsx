@@ -477,6 +477,7 @@ function TurnHistory({
   );
   useEffect(() => {
     onPaging(turn.id, {
+      turnId: turn.id,
       ready: loaded || !!error,
       cursor,
       error,
@@ -498,7 +499,27 @@ function TurnHistory({
     return () => onPaging(turn.id, null);
   }, [onPaging, turn.id, loaded, cursor, error, load]);
   useEffect(() => {
-    queueMicrotask(() => void load());
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    queueMicrotask(async () => {
+      if (!active) return;
+      const loaded = await load();
+      if (!active || !loaded || turn.status === "inProgress") return;
+      // The terminal event can precede the last item in native history.
+      // If we missed item/completed, reconcile the surviving draft once.
+      const hasDraft = () =>
+        Object.values(chunks.current).some(
+          ({ kind }) => kind === "plan" || kind === "agentMessage",
+        );
+      if (hasDraft())
+        timer = setTimeout(() => {
+          if (hasDraft()) void load();
+        }, 500);
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [load, turn.status]);
   useEffect(() => {
     if (tab !== "result") return;
@@ -741,6 +762,7 @@ function TurnHistory({
         )}
         <ItemView
           item={displayed}
+          turnId={tab === "work" ? turn.id : undefined}
           threadId={tid}
           showAgentAuthor={authorIds.has(item.id)}
           agentCopyText={answerCopies.get(item.id)}

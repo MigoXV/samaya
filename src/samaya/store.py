@@ -45,6 +45,10 @@ class Store:
             thread_id TEXT NOT NULL, question_id TEXT NOT NULL, operation_id TEXT NOT NULL,
             PRIMARY KEY(thread_id, question_id)
         );
+        CREATE TABLE IF NOT EXISTS skipped_async_questions(
+            thread_id TEXT NOT NULL, question_id TEXT NOT NULL,
+            PRIMARY KEY(thread_id, question_id)
+        );
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT, created REAL);
         CREATE TABLE IF NOT EXISTS event_turns(
             id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, started INTEGER NOT NULL
@@ -191,6 +195,11 @@ class Store:
 
     def claim_question_reply(self, tid: str, identity: str, operation_id: str) -> None:
         with self.db:
+            if self.db.execute(
+                "SELECT 1 FROM skipped_async_questions WHERE thread_id=? AND question_id=?",
+                (tid, identity),
+            ).fetchone():
+                raise ValueError("此问题已跳过")
             changed = self.db.execute(
                 "INSERT INTO async_question_replies VALUES (?,?,?) "
                 "ON CONFLICT(thread_id,question_id) DO UPDATE SET operation_id=excluded.operation_id "
@@ -199,6 +208,24 @@ class Store:
             )
             if not changed.rowcount:
                 raise ValueError("此问题已有答复正在核对")
+
+    def skipped_questions(self, tid: str) -> set[str]:
+        return {
+            identity
+            for (identity,) in self.db.execute(
+                "SELECT question_id FROM skipped_async_questions WHERE thread_id=?",
+                (tid,),
+            )
+        }
+
+    def skip_question(self, tid: str, identity: str) -> bool:
+        with self.db:
+            return bool(
+                self.db.execute(
+                    "INSERT OR IGNORE INTO skipped_async_questions VALUES (?,?)",
+                    (tid, identity),
+                ).rowcount
+            )
 
     def token_usage(self, thread_id: str) -> dict | None:
         row = self.db.execute(
@@ -215,6 +242,30 @@ class Store:
         }
 
     def event(self, payload: dict, *, activity_thread: str | None = None) -> int:
+        seq, _ = self.append_events([(payload, activity_thread)])
+        return seq
+
+    def append_events(
+        self, entries: list[tuple[dict, str | None]]
+    ) -> tuple[int, dict[str, int]]:
+        """Journal in order, advancing activity and pruning just once per batch."""
+        if not entries:
+            raise ValueError("Empty event batch")
+        latest: dict[str, int] = {}
+        with self.db:
+            for payload, tid in entries:
+                seq = self._insert_event(payload)
+                if tid:
+                    latest[tid] = seq
+            self.db.executemany(
+                "INSERT OR REPLACE INTO thread_activity VALUES(?,?,?)",
+                [(tid, last, time.time()) for tid, last in latest.items()],
+            )
+            self.db.execute("DELETE FROM events WHERE id < ?", (seq - 10000,))
+            self.db.execute("DELETE FROM event_turns WHERE id < ?", (seq - 10000,))
+        return seq, latest
+
+    def _insert_event(self, payload: dict) -> int:
         if payload.get("method") == "app/list/updated":
             payload = {"method": "samaya/catalogChanged", "params": {}}
         if payload.get("method") == "thread/tokenUsage/updated":
@@ -237,14 +288,6 @@ class Store:
                 "INSERT INTO event_turns VALUES (?, ?, ?, ?)",
                 (seq, thread_id, turn_id, payload.get("method") == "turn/started"),
             )
-        if activity_thread:
-            self.db.execute(
-                "INSERT OR REPLACE INTO thread_activity VALUES(?,?,?)",
-                (activity_thread, seq, time.time()),
-            )
-        self.db.execute("DELETE FROM events WHERE id < ?", (seq - 10000,))
-        self.db.execute("DELETE FROM event_turns WHERE id < ?", (seq - 10000,))
-        self.db.commit()
         return seq
 
     def events(self, after: int) -> list[dict]:

@@ -7,6 +7,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { Receipt } from "./types";
 import "./workspace-features.css";
+
+const retryDelays = [500, 1500, 3000];
+
 type Settings = {
   current: string;
   modes: { value: string; label: string }[];
@@ -42,6 +45,7 @@ export function usePlanMode({
   const [revision, setRevision] = useState(0);
   const pending = useRef(false);
   const queued = useRef(false);
+  const recovering = useRef(false);
   const alive = useRef(true);
   const sequence = useRef(0);
   useEffect(() => {
@@ -53,18 +57,27 @@ export function usePlanMode({
   useEffect(() => {
     if (disabled) return;
     const controller = new AbortController();
-    const load = async () => {
+    const { signal } = controller;
+    let inFlight = false;
+    let timer: number | undefined;
+    const load = async (attempt = 0) => {
+      if (inFlight || pending.current || signal.aborted) return;
+      inFlight = true;
+      window.clearTimeout(timer);
+      timer = undefined;
       const request = ++sequence.current;
       const modeVersion = getPlanMode(tid).version;
+      const timeout = AbortSignal.timeout(8000);
+      const readSignal = AbortSignal.any([signal, timeout]);
       setLoading(true);
       try {
         const result = tid
           ? await api<Settings>(
               `/threads/${encodeURIComponent(tid)}/mode-settings`,
-              { signal: controller.signal },
+              { signal: readSignal },
             )
           : await api<{ data: { mode: string }[] }>("/collaboration-modes", {
-              signal: controller.signal,
+              signal: readSignal,
             }).then((r) => ({
               current: "default",
               modes: r.data.map((m) => ({ value: m.mode, label: m.mode })),
@@ -72,10 +85,11 @@ export function usePlanMode({
               editable: true,
             }));
         if (
-          !controller.signal.aborted &&
+          !signal.aborted &&
           request === sequence.current &&
           !pending.current
         ) {
+          recovering.current = false;
           if (tid && !acceptPlanModeRead(tid, result.current, modeVersion)) {
             // Keep capability metadata usable even if a newer mode confirmation
             // overtook this first read. Never overwrite the confirmed mode.
@@ -93,20 +107,41 @@ export function usePlanMode({
           setUncertain(false);
         }
       } catch (e) {
-        if (!controller.signal.aborted && request === sequence.current) {
-          queued.current = false;
-          setError(String(e));
+        if (signal.aborted || request !== sequence.current) return;
+        // Recovery is read-only. Never replay a shortcut across a failed read.
+        queued.current = false;
+        recovering.current = e instanceof TypeError || timeout.aborted;
+        if (recovering.current && attempt < retryDelays.length) {
+          timer = window.setTimeout(
+            () => void load(attempt + 1),
+            retryDelays[attempt],
+          );
+        } else {
+          setError(recovering.current ? "暂时无法读取模式" : String(e));
         }
       } finally {
-        if (!controller.signal.aborted && request === sequence.current)
+        inFlight = false;
+        if (
+          !signal.aborted &&
+          request === sequence.current &&
+          timer === undefined
+        )
           setLoading(false);
       }
     };
+    const focus = () => void load();
+    const recover = () => {
+      if (recovering.current && document.visibilityState === "visible")
+        void load();
+    };
     void load();
-    window.addEventListener("focus", load);
+    window.addEventListener("focus", focus, { signal });
+    window.addEventListener("online", recover, { signal });
+    document.addEventListener("visibilitychange", recover, { signal });
     return () => {
       controller.abort();
-      window.removeEventListener("focus", load);
+      window.clearTimeout(timer);
+      queued.current = false;
     };
   }, [tid, disabled, revision, shared.refresh]);
   const current = tid ? (shared.current ?? settings?.current) : value;
@@ -114,7 +149,14 @@ export function usePlanMode({
     settings?.modes.some((m) => m.value === "plan") &&
     settings.modes.some((m) => m.value === "default");
   const toggle = useCallback(async () => {
-    if (loading && !disabled && !busy && !pending.current) {
+    if (
+      loading &&
+      !disabled &&
+      !busy &&
+      !pending.current &&
+      !recovering.current &&
+      !error
+    ) {
       queued.current = !queued.current;
       return;
     }
@@ -224,7 +266,7 @@ export function usePlanMode({
           <button
             type="button"
             onClick={() => setRevision((n) => n + 1)}
-            disabled={saving || busy}
+            disabled={disabled || loading || saving || busy}
           >
             重新读取
           </button>

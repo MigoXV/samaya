@@ -1,13 +1,32 @@
-import { useEffect, useRef, useState } from "react";
+import { AsyncQuestionContext, questionAnchor } from "./async-question-context";
+import { preserveMessagePosition } from "./reading-position";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
 export type HistoryPage = {
+  turnId: string;
   ready: boolean;
   cursor: string | null;
   error: string;
   load: () => Promise<number>;
   retry: () => Promise<number>;
 };
+
+function focusQuestion(reader: HTMLElement, form: HTMLElement) {
+  // scrollIntoView can move the task pane and its fixed header/footer too.
+  const rect = form.getBoundingClientRect();
+  const top = rect.top - reader.getBoundingClientRect().top - reader.clientTop;
+  const spare = reader.clientHeight - rect.height;
+  if (top < 0 || top > spare) {
+    const inset =
+      spare >= 0
+        ? spare / 2
+        : parseFloat(getComputedStyle(form).scrollMarginBlockStart) || 0;
+    reader.scrollTop += top - inset;
+    preserveMessagePosition(form);
+  }
+  form.focus({ preventScroll: true });
+}
 
 // One reader-facing boundary owns both native pagination levels.
 export function HistoryPagination({
@@ -25,6 +44,7 @@ export function HistoryPagination({
   error: string;
   retryTurns: () => Promise<unknown>;
 }) {
+  const { target: jump, stop } = useContext(AsyncQuestionContext) ?? {};
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const busy = useRef(false);
@@ -42,8 +62,45 @@ export function HistoryPagination({
     let active = true;
     let previousTop = reader.scrollTop;
     let touchY = 0;
+    const request = (load: HistoryPage["load"]) => {
+      busy.current = true;
+      setLoading(true);
+      void load()
+        .then((requests) => {
+          if (batch.current) batch.current.requests += requests;
+        })
+        .finally(() => {
+          busy.current = false;
+          setLoading(false);
+          setRevision((n) => n + 1);
+        });
+    };
     const check = () => {
-      if (!active || busy.current || failure || !ready) return;
+      if (!active) return;
+      if (jump && stop) {
+        batch.current = null;
+        armed.current = false;
+        const form = document.getElementById(
+          questionAnchor(jump.questionItemId),
+        );
+        if (form && region.current?.contains(form)) {
+          focusQuestion(reader, form);
+          initialDone.current = true;
+          stop();
+          return;
+        }
+        // The queue can refer to a turn or item beyond the normal reader budget.
+        // Only page through items within the target turn.
+        if (busy.current) return;
+        const page = pages.find((p) => p?.turnId === jump.turnId);
+        if (error || page?.error) return stop(true);
+        if (!ready) return;
+        if (page?.cursor) request(page.load);
+        else if (!page && hasEarlierTurns) request(loadEarlierTurns);
+        else stop(true);
+        return;
+      }
+      if (busy.current || failure || !ready) return;
       if (!more) {
         batch.current = null;
         initialDone.current = true;
@@ -69,18 +126,7 @@ export function HistoryPagination({
         armed.current = false;
         return;
       }
-      const action = incomplete ? incomplete.load : loadEarlierTurns;
-      busy.current = true;
-      setLoading(true);
-      void action()
-        .then((requests) => {
-          if (batch.current) batch.current.requests += requests;
-        })
-        .finally(() => {
-          busy.current = false;
-          setLoading(false);
-          setRevision((n) => n + 1);
-        });
+      request(incomplete ? incomplete.load : loadEarlierTurns);
     };
     const scroll = () => {
       if (reader.scrollTop < previousTop) armed.current = true;
@@ -126,7 +172,19 @@ export function HistoryPagination({
       reader.removeEventListener("touchstart", touchStart);
       reader.removeEventListener("touchmove", touchMove);
     };
-  }, [region, pages, ready, more, failure, loadEarlierTurns, revision]);
+  }, [
+    region,
+    pages,
+    ready,
+    more,
+    failure,
+    loadEarlierTurns,
+    revision,
+    jump,
+    stop,
+    hasEarlierTurns,
+    error,
+  ]);
 
   async function retry() {
     if (busy.current) return;

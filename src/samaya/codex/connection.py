@@ -25,7 +25,7 @@ class Connection:
     def __init__(
         self,
         config: Settings,
-        on_event: Callable[[dict], Awaitable[None]],
+        on_event: Callable[[dict | list[dict]], Awaitable[None]],
         on_connected: Callable[[], Awaitable[None]],
         on_disconnected: Callable[[], None],
     ):

@@ -74,7 +74,10 @@ import type { InputReference, SlashCommand } from "./composer-model";
 import { shellInput } from "./composer-model";
 import { rememberPrompt } from "./prompt-history";
 import { rowOffsets, visibleRange } from "./rowGeometry";
-import { AsyncQuestionQueue } from "./AsyncQuestionQueue";
+import {
+  AsyncQuestionQueue,
+  AsyncQuestionsProvider,
+} from "./AsyncQuestionQueue";
 
 const TaskOverview = lazy(() =>
   import("./TaskOverview").then((module) => ({ default: module.TaskOverview })),
@@ -1888,7 +1891,26 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                       feedback={operationFeedback}
                     />
                   ) : selectedRecord ? (
-                    <>
+                    <AsyncQuestionsProvider
+                      key={`questions:${selected}`}
+                      threadId={selected}
+                      connected={!!connected}
+                      editable={
+                        selectedRecord.thread.canAcceptDirectInput !== false
+                      }
+                      send={(asyncQuestionReply) =>
+                        run(
+                          "send",
+                          {
+                            threadId: selected,
+                            expectedTurnId: selectedRecord.turn?.id || null,
+                            asyncQuestionReply,
+                          },
+                          { throwOnError: true, localFeedback: true },
+                        )
+                      }
+                      showWork={() => setTaskTab("work")}
+                    >
                       <ReadingSurface
                         key={selected + taskTab + readerVisit}
                         visit={readerVisit}
@@ -2120,25 +2142,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           ))}
                       </ReadingSurface>
                       <div className="detail-footer">
-                        <AsyncQuestionQueue
-                          key={`questions:${selected}`}
-                          threadId={selected}
-                          connected={!!connected}
-                          editable={
-                            selectedRecord.thread.canAcceptDirectInput !== false
-                          }
-                          send={(asyncQuestionReply) =>
-                            run(
-                              "send",
-                              {
-                                threadId: selected,
-                                expectedTurnId: selectedRecord.turn?.id || null,
-                                asyncQuestionReply,
-                              },
-                              { throwOnError: true, localFeedback: true },
-                            )
-                          }
-                        />
+                        <AsyncQuestionQueue />
                         <TaskComposer
                           key={selected}
                           record={selectedRecord}
@@ -2201,7 +2205,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           }}
                         />
                       </div>
-                    </>
+                    </AsyncQuestionsProvider>
                   ) : (
                     <p>
                       此任务不在当前汇总中，可能已归档或删除。可从对应工作区的菜单打开「工作区管理」核对。

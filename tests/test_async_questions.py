@@ -122,7 +122,7 @@ async def test_restore_merges_pages_live_questions_and_external_answers(runtime)
 
 
 @pytest.mark.parametrize("active", [True, False])
-async def test_async_reply_uses_current_turn_or_starts_one_and_waits_for_native_confirmation(
+async def test_async_reply_uses_current_turn_or_starts_one_and_advances_on_receipt(
     runtime, tmp_path, active
 ):
     source = question("native-call", "选哪个？")
@@ -155,11 +155,14 @@ async def test_async_reply_uses_current_turn_or_starts_one_and_waits_for_native_
     }
     first = await runtime.operations.execute("answer-once", "send", body)
     assert first["state"] == "succeeded"
-    assert (await runtime.async_questions.snapshot("thread"))["data"][0][
-        "state"
-    ] == "sent"
+    assert (await runtime.async_questions.snapshot("thread")) == {"data": []}
+    # Also cover a reload on another connection before the answer event arrives.
+    runtime.async_questions.disconnect()
+    assert (await runtime.async_questions.snapshot("thread")) == {"data": []}
     duplicate = await runtime.operations.execute("different-tab", "send", body)
     assert duplicate["state"] == "failed"
+    with pytest.raises(ValueError, match="已提交"):
+        await runtime.async_questions.skip("thread", question_id("native-call", 0))
     native.assert_awaited_once()
     method, args = native.await_args.args
     assert method == ("turn/steer" if active else "turn/start")
@@ -213,7 +216,47 @@ async def test_reply_rejection_can_retry_and_transport_failure_keeps_claim(
     assert (await runtime.operations.execute("duplicate", "send", body))[
         "state"
     ] == "failed"
+    assert await runtime.async_questions.skip("t", question_id("call", 0))
+    assert await runtime.async_questions.snapshot("t") == {"data": []}
+    assert runtime.store.receipt("uncertain")["state"] == "uncertain"
     assert native.await_count == 2
+
+
+async def test_skip_is_thread_scoped_and_survives_queue_recovery(runtime):
+    source = question("call", "第一题", "第二题")
+    first, second = question_id("call", 0), question_id("call", 1)
+    runtime.sessions.turns = AsyncMock(
+        return_value={"data": [{"id": "origin", "items": [source]}]}
+    )
+    native = runtime.connection.rpc = AsyncMock()
+    with pytest.raises(ValueError, match="不属于当前会话"):
+        await runtime.async_questions.skip("thread", question_id("other", 0))
+    assert await runtime.async_questions.skip("thread", first)
+    assert not await runtime.async_questions.skip("thread", first)
+    failure = await runtime.operations.execute(
+        "stale-tab",
+        "send",
+        {
+            "threadId": "thread",
+            "expectedTurnId": "origin",
+            "asyncQuestionReply": {"questionItemId": first, "answer": "保留"},
+        },
+    )
+    assert failure["state"] == "failed"
+    assert failure["result"]["message"] == "此问题已跳过"
+    native.assert_not_awaited()
+    runtime.disconnected()
+    runtime.connection.connection_id = "second"
+    assert [
+        item["questionItemId"]
+        for item in (await runtime.async_questions.snapshot("thread"))["data"]
+    ] == [second]
+    assert [
+        item["questionItemId"]
+        for item in (await runtime.async_questions.snapshot("another"))["data"]
+    ] == [first, second]
+    assert await runtime.async_questions.skip("thread", second)
+    assert await runtime.async_questions.snapshot("thread") == {"data": []}
 
 
 def test_pending_reply_claim_is_restored_on_restart(tmp_path):
@@ -221,11 +264,15 @@ def test_pending_reply_claim_is_restored_on_restart(tmp_path):
     identity = question_id("call", 0)
     assert store.reserve("pending", {"action": "send"})[0]
     store.claim_question_reply("t", identity, "pending")
+    skipped = question_id("call", 1)
+    assert store.skip_question("t", skipped)
     store.close()
     store = Store(tmp_path)
     try:
         assert store.question_reply_states("t") == {identity: "uncertain"}
         assert store.question_reply_states("other") == {}
+        assert store.skipped_questions("t") == {skipped}
+        assert store.skipped_questions("other") == set()
     finally:
         store.close()
 
@@ -246,10 +293,25 @@ def test_thread_question_endpoint_obeys_existing_auth_and_thread_scope(
     with TestClient(create_app(config)) as client:
         runtime = client.app.state.runtime
         runtime.async_questions.snapshot = AsyncMock(return_value={"data": []})
+        runtime.async_questions.skip = AsyncMock(side_effect=[True, False])
+        runtime.notify_questions = AsyncMock()
         path = "/api/threads/demo/async-questions"
+        skip_path = path + "/skip"
+        body = {"questionItemId": question_id("call", 0)}
         assert client.get(path).status_code == 401
-        assert (
-            client.post("/api/login", json={"token": config.token}).status_code == 200
-        )
+        assert client.post(skip_path, json=body).status_code == 401
+        login = client.post("/api/login", json={"token": config.token})
+        assert login.status_code == 200
         assert client.get(path).json() == {"data": []}
         runtime.async_questions.snapshot.assert_awaited_once_with("demo")
+        assert client.post(skip_path, json=body).status_code == 403
+        headers = {"x-samaya-csrf": login.json()["csrf"]}
+        for _ in range(2):
+            assert client.post(skip_path, json=body, headers=headers).json() == {
+                "ok": True
+            }
+        assert runtime.async_questions.skip.await_args.args == (
+            "demo",
+            body["questionItemId"],
+        )
+        runtime.notify_questions.assert_awaited_once_with("demo")

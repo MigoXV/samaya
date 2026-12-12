@@ -35,6 +35,8 @@
   line-height: 24px;
 }
 .decision-request .decision-option {
+  /* Keep the transparent radio inside the scrolling row when it receives focus. */
+  position: relative;
   display: flex;
   flex-direction: row;
   align-items: start;

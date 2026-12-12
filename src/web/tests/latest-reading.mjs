@@ -124,6 +124,20 @@ await expect
 await page.getByRole("button", { name: "返回最新消息", exact: true }).click();
 await expect.poll(distance).toBeLessThan(2);
 await expect(page.locator(".jump-latest")).toHaveCount(0);
+// An extra footer row may appear between the submission jump and its scroll event.
+await reader.evaluate((el) => {
+  el.scrollTop -= 500;
+  window.dispatchEvent(
+    new CustomEvent("samaya:follow-thread", { detail: "demo-0" }),
+  );
+  const footer = document.querySelector(".detail-footer");
+  footer.style.paddingTop = "80px";
+  el.dispatchEvent(new Event("scroll"));
+});
+await expect.poll(distance).toBeLessThan(2);
+await page
+  .locator(".detail-footer")
+  .evaluate((el) => el.style.removeProperty("padding-top"));
 // Stay pinned when the live tail grows, but leave a reader of older content alone.
 await page.evaluate(() =>
   window.__emit(

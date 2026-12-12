@@ -3,6 +3,7 @@ export type Item = {
   id: string;
   type: string;
   text?: string;
+  questions?: import("./question-reply").NativeQuestion[];
   phase?: "commentary" | "partial_answer" | "final_answer" | null;
   samayaTiming?: { startedAtMs?: number | null; completedAtMs?: number | null };
   content?: { type: string; text?: string; url?: string; path?: string }[];

@@ -92,8 +92,28 @@ class Runtime:
         if len(self.hidden_title_threads) > 256:
             del self.hidden_title_threads[next(iter(self.hidden_title_threads))]
 
-    async def receive(self, event: dict) -> None:
+    async def receive(self, event: dict | list[dict]) -> None:
+        if isinstance(event, list):
+            # Only streamed text, plans and command output use this transport.
+            # None changes approvals, question state or turn ordering.
+            entries = []
+            for delta in event:
+                tid = activity_thread(delta)
+                if (
+                    tid in self.hidden_title_threads
+                    or tid in self.sessions.guardian_threads
+                ):
+                    continue
+                self.monitor.event(delta)
+                entries.append((delta, tid))
+            if entries:
+                _, latest = self.store.append_events(entries)
+                for tid, seq in latest.items():
+                    self.monitor.activity(tid, seq)
+                self.changed.notify()
+            return
         bridge_at = event.pop("_samayaBridgeAtMs", None)
+        dequeued_at = event.pop("_samayaDequeuedAtMs", None)
         received_at = wall_ms() if is_user_message_start(event) else None
         method, params = event.get("method"), event.get("params", {})
         thread = params.get("thread") or {}
@@ -122,7 +142,9 @@ class Runtime:
         question_changed = self.async_questions.observe(method, params)
         if event.get("method") == "samaya/connection":
             event = {**event, "params": self.status()}
-        await self.publish(event, bridge_at=bridge_at, received_at=received_at)
+        await self.publish(
+            event, bridge_at=bridge_at, dequeued_at=dequeued_at, received_at=received_at
+        )
         if method in ("item/started", "item/completed"):
             await self.operations.observe_input(params)
         if question_changed:
@@ -152,6 +174,7 @@ class Runtime:
         event: dict,
         *,
         bridge_at: float | None = None,
+        dequeued_at: float | None = None,
         received_at: float | None = None,
     ) -> None:
         self.monitor.event(event)
@@ -170,6 +193,7 @@ class Runtime:
                 "method": "samaya/requestChanged",
                 "params": {"threadId": event.get("params", {}).get("threadId")},
             }
+        journal_at = wall_ms() if received_at is not None else None
         seq = self.store.event(event, activity_thread=active_thread)
         if active_thread:
             self.monitor.activity(active_thread, seq)
@@ -178,7 +202,9 @@ class Runtime:
             params = event["params"]
             logger.info(
                 "input event seq=%s thread=%s turn=%s item=%s "
-                "native_emit_ms=%s native_to_bridge_ms=%s bridge_to_receive_ms=%s receive_to_journal_ms=%s",
+                "native_emit_ms=%s native_to_bridge_ms=%s bridge_to_receive_ms=%s "
+                "receive_to_journal_ms=%s bridge_to_dequeue_ms=%s "
+                "dequeue_to_receive_ms=%s journal_write_ms=%s",
                 seq,
                 params.get("threadId"),
                 params.get("turnId"),
@@ -187,4 +213,7 @@ class Runtime:
                 elapsed_ms(event.get("emittedAtMs"), bridge_at),
                 elapsed_ms(bridge_at, received_at),
                 elapsed_ms(received_at, wall_ms()),
+                elapsed_ms(bridge_at, dequeued_at),
+                elapsed_ms(dequeued_at, received_at),
+                elapsed_ms(journal_at, wall_ms()),
             )
