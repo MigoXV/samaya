@@ -1,3 +1,4 @@
+import { windowHistory } from "./window-history";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
@@ -21,6 +22,13 @@ import {
 import type { Activity, WorkState } from "./work-history";
 import type { Item, Turn } from "./types";
 
+// Preserve disclosure across prepends and native ID reconciliation without
+// doing thousands of synchronous sessionStorage reads/writes for one toggle.
+function disclosureAnchors(items: Item[]) {
+  return items.length > 40
+    ? [...items.slice(0, 20), ...items.slice(-20)]
+    : items;
+}
 function ActivityIcon({ activity }: { activity: Activity }) {
   if (activity.platform)
     return (
@@ -55,7 +63,9 @@ function ActivityGroup({
 }) {
   const [open, setOpen] = useDisclosure(
     `${scope}:activity:${activity.items[0].id}`,
-    activity.items.map((item) => `samaya.activity.${aliasScope}:${item.id}`),
+    disclosureAnchors(activity.items).map(
+      (item) => `samaya.activity.${aliasScope}:${item.id}`,
+    ),
   );
   const ref = useRef<HTMLDetailsElement>(null);
   const activeItem = running
@@ -70,7 +80,7 @@ function ActivityGroup({
   const hintList = (expanded: boolean) =>
     !!hints.length && (
       <div className="work-activity-hints">
-        {(expanded ? hints : hints.slice(0, 3)).map((hint, i) =>
+        {(expanded ? hints.slice(0, 20) : hints.slice(0, 3)).map((hint, i) =>
           hint.href ? (
             <a key={i} href={hint.href} title={hint.href}>
               {hint.label}
@@ -80,6 +90,9 @@ function ActivityGroup({
               {hint.label}
             </span>
           ),
+        )}
+        {expanded && hints.length > 20 && (
+          <span>其余 {hints.length - 20} 项见下方明细</span>
         )}
         {!expanded && hints.length > 3 && (
           <button
@@ -129,7 +142,7 @@ function ActivityGroup({
         </summary>
         {open && hintList(true)}
         <div className="work-activity-details">
-          {activity.items.map(renderItem)}
+          {open && windowHistory(activity.items, (item) => item.id, renderItem)}
         </div>
       </details>
       {!open && hintList(false)}
@@ -225,6 +238,7 @@ export function WorkProcess({
   renderItem,
   active,
   state,
+  compacting,
   hasFinal = false,
 }: {
   tid: string;
@@ -234,17 +248,23 @@ export function WorkProcess({
   renderItem: (item: Item) => ReactNode;
   active: boolean;
   state: WorkState;
+  compacting?: string;
   hasFinal?: boolean;
 }) {
   const [open, setOpen] = useDisclosure(
     `samaya.work.${scope}`,
-    items.map((item) => `samaya.work.${tid}:${turn.id}:item:${item.id}`),
+    disclosureAnchors(items).map(
+      (item) => `samaya.work.${tid}:${turn.id}:item:${item.id}`,
+    ),
   );
   const ref = useRef<HTMLElement>(null);
   const detailsId = useId();
   const running = active && state === "running" && turn.status === "inProgress";
   const rows = groupActivities(items);
-  const tools = items.filter((i) => i.type !== "agentMessage");
+  const compactions = items.filter((i) => i.type === "contextCompaction");
+  const tools = items.filter(
+    (i) => i.type !== "agentMessage" && i.type !== "contextCompaction",
+  );
   const failures = tools.filter(itemFailed).length;
   const latestComment = [...items]
     .reverse()
@@ -272,14 +292,16 @@ export function WorkProcess({
               ? "连接已断开"
               : state === "stale"
                 ? "状态待确认"
-                : hasFinal
-                  ? "正在生成答复"
-                  : activeActivity && isActivity(activeActivity)
-                    ? activeActivity.label.replace(
-                        /^(使用|执行|修改|搜索|调用)/,
-                        "正在$1",
-                      )
-                    : "正在处理";
+                : compacting
+                  ? "正在整理上下文"
+                  : hasFinal
+                    ? "正在生成答复"
+                    : activeActivity && isActivity(activeActivity)
+                      ? activeActivity.label.replace(
+                          /^(使用|执行|修改|搜索|调用)/,
+                          "正在$1",
+                        )
+                      : "正在处理";
   const body = (row: Activity | Item) =>
     isActivity(row) ? (
       <ActivityGroup
@@ -291,6 +313,18 @@ export function WorkProcess({
         onInspect={() => setOpen(true)}
         aliasScope={`${tid}:${turn.id}`}
       />
+    ) : row.type === "contextCompaction" ? (
+      <span className="work-activity-count">
+        {running && compacting === row.id ? "整理中" : "上下文整理"}
+        {typeof row.samayaTiming?.startedAtMs === "number" &&
+          typeof row.samayaTiming.completedAtMs === "number" &&
+          row.samayaTiming.completedAtMs >= row.samayaTiming.startedAtMs &&
+          " · " +
+            durationText(
+              (row.samayaTiming.completedAtMs - row.samayaTiming.startedAtMs) /
+                1000,
+            )}
+      </span>
     ) : (
       renderItem(row)
     );
@@ -326,6 +360,11 @@ export function WorkProcess({
             {stateLabel}
           </span>
           <WorkDuration tid={tid} turn={turn} active={running} />
+          {open && !!compactions.length && (
+            <span className="work-count">
+              整理上下文 {compactions.length} 次
+            </span>
+          )}
           {!!tools.length && open && (
             <span className="work-count">{tools.length} 次活动</span>
           )}
@@ -339,21 +378,28 @@ export function WorkProcess({
         </span>
       </div>
       <div id={detailsId} className="work-process-details" data-expanded={open}>
-        {rows.map((row) => {
-          const chosen =
-            open ||
-            (!terminal &&
-              !hasFinal &&
-              (isActivity(row)
-                ? row === latestActivity
-                : row.id === latestComment?.id));
-          const key = isActivity(row) ? row.items[0].id : row.id;
-          return (
-            <div key={key} className="work-process-row" hidden={!chosen}>
-              {chosen && body(row)}
-            </div>
-          );
-        })}
+        {windowHistory(
+          open
+            ? rows
+            : rows.filter(
+                (row) =>
+                  !terminal &&
+                  !hasFinal &&
+                  !compacting &&
+                  (isActivity(row)
+                    ? row === latestActivity
+                    : row.id === latestComment?.id),
+              ),
+          (row) => (isActivity(row) ? row.items[0].id : row.id),
+          (row) => {
+            const key = isActivity(row) ? row.items[0].id : row.id;
+            return (
+              <div key={key} className="work-process-row">
+                {body(row)}
+              </div>
+            );
+          },
+        )}
       </div>
     </section>
   );

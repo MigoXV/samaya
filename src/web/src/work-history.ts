@@ -26,6 +26,12 @@ export function historyItem(entry: ItemEntry, confirmed?: Item): Item {
     ...item,
     samayaTiming: {
       ...entry.item.samayaTiming,
+      ...(nativeTime(item.startedAtMs) !== undefined
+        ? { startedAtMs: nativeTime(item.startedAtMs) }
+        : {}),
+      ...(nativeTime(item.completedAtMs) !== undefined
+        ? { completedAtMs: nativeTime(item.completedAtMs) }
+        : {}),
       ...(nativeTime(entry.startedAtMs) !== undefined
         ? { startedAtMs: entry.startedAtMs! }
         : {}),
@@ -36,6 +42,18 @@ export function historyItem(entry: ItemEntry, confirmed?: Item): Item {
     },
   };
 }
+// Only the very last native item can denote an ongoing compaction. Older
+// daemons can omit the end time, especially across a reconnect.
+export function currentCompaction(items: Item[]) {
+  const item = items.at(-1);
+  return item?.type === "contextCompaction" &&
+    nativeTime(item.samayaTiming?.completedAtMs) === undefined &&
+    (!item.status || item.status === "inProgress") &&
+    (nativeTime(item.samayaTiming?.startedAtMs) !== undefined ||
+      item.status === "inProgress")
+    ? item.id
+    : undefined;
+}
 export function isProcessItem(item: Item): boolean {
   if (item.type === "agentMessage")
     return (
@@ -43,9 +61,8 @@ export function isProcessItem(item: Item): boolean {
       !(Array.isArray(item.questions) && item.questions.length)
     );
   return (
-    !["userMessage", "reasoning", "plan", "contextCompaction"].includes(
-      item.type,
-    ) && item.source !== "userShell"
+    !["userMessage", "reasoning", "plan"].includes(item.type) &&
+    item.source !== "userShell"
   );
 }
 export function workSegments(items: Item[]): WorkSegment[] {
@@ -107,7 +124,11 @@ export function activityFor(item: Item): Omit<Activity, "items"> {
 export function groupActivities(items: Item[]): (Activity | Item)[] {
   const rows: (Activity | Item)[] = [];
   for (const item of items) {
-    if (item.type === "agentMessage" || !isProcessItem(item)) {
+    if (
+      item.type === "agentMessage" ||
+      item.type === "contextCompaction" ||
+      !isProcessItem(item)
+    ) {
       rows.push(item);
       continue;
     }

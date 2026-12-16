@@ -110,8 +110,10 @@ export function InlineStatus({
             <>
               <p>
                 模型 {d.model || "未提供"} · 思考强度{" "}
-                {d.reasoningEffort || "默认"} · 速度{" "}
-                {serviceTierLabel(d.serviceTier)}
+                {d.reasoningEffort === "persistent"
+                  ? "持续"
+                  : d.reasoningEffort || "默认"}{" "}
+                · 速度 {serviceTierLabel(d.serviceTier)}
               </p>
               <p className="status-cwd">工作区 {d.cwd}</p>
               <StatusMeter

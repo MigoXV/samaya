@@ -3,6 +3,18 @@ import { preserveMessagePosition } from "./reading-position";
 import { useContext, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
+import { api } from "./api";
+import { ItemView } from "./components";
+import { historyItem } from "./work-history";
+import type { ItemEntry } from "./types";
+
+type QuestionWindow = {
+  turnId: string;
+  data: ItemEntry[];
+  earlier: boolean;
+  newer: boolean;
+};
+
 export type HistoryPage = {
   turnId: string;
   ready: boolean;
@@ -30,6 +42,7 @@ function focusQuestion(reader: HTMLElement, form: HTMLElement) {
 
 // One reader-facing boundary owns both native pagination levels.
 export function HistoryPagination({
+  tid,
   region,
   pages,
   hasEarlierTurns,
@@ -37,6 +50,7 @@ export function HistoryPagination({
   error,
   retryTurns,
 }: {
+  tid: string;
   region: RefObject<HTMLElement | null>;
   pages: (HistoryPage | undefined)[];
   hasEarlierTurns: boolean;
@@ -47,6 +61,10 @@ export function HistoryPagination({
   const { target: jump, stop } = useContext(AsyncQuestionContext) ?? {};
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [focused, setFocused] = useState<QuestionWindow | null>(null);
+  const [fallback, setFallback] = useState("");
+  const [windowError, setWindowError] = useState(false);
+  const [moving, setMoving] = useState(false);
   const busy = useRef(false);
   const initialDone = useRef(false);
   const armed = useRef(false);
@@ -56,6 +74,69 @@ export function HistoryPagination({
   const ready = pages.every((p) => p?.ready);
   const more = hasEarlierTurns || pages.some((p) => p?.cursor);
 
+  const path = "/threads/" + encodeURIComponent(tid) + "/turns/";
+  const questionId = jump?.questionItemId;
+  const turnId = jump?.turnId;
+  const source = jump?.sourceItemId;
+  useEffect(() => {
+    if (!questionId || !source || !turnId || !ready || fallback === questionId)
+      return;
+    if (document.getElementById(questionAnchor(questionId))) return;
+    const controller = new AbortController();
+    api<QuestionWindow>(
+      path +
+        encodeURIComponent(turnId) +
+        "/item-window?anchor=" +
+        encodeURIComponent(source),
+      {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]),
+      },
+    )
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        if (!page.data?.some((row) => row.item.id === source)) throw Error();
+        setWindowError(false);
+        setFocused({ ...page, turnId });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFocused(null);
+          setFallback(questionId);
+        }
+      });
+    return () => controller.abort();
+  }, [path, questionId, turnId, source, ready, fallback]);
+
+  async function move(direction: "earlier" | "newer") {
+    if (!focused || moving) return;
+    const anchor = focused.data.at(direction === "earlier" ? 0 : -1)!.item.id;
+    setMoving(true);
+    setWindowError(false);
+    try {
+      const page = await api<QuestionWindow>(
+        path +
+          encodeURIComponent(focused.turnId) +
+          "/item-window?anchor=" +
+          encodeURIComponent(anchor) +
+          "&direction=" +
+          direction,
+        { signal: AbortSignal.timeout(12000) },
+      );
+      setFocused((old) =>
+        old !== focused
+          ? old
+          : page.data.length
+            ? { ...page, turnId: focused.turnId }
+            : { ...old, [direction]: false },
+      );
+      const reader = region.current?.closest(".detail-scroll");
+      if (reader) reader.scrollTop = 0;
+    } catch {
+      setWindowError(true);
+    } finally {
+      setMoving(false);
+    }
+  }
   useEffect(() => {
     const reader = region.current?.closest<HTMLElement>(".detail-scroll");
     if (!reader) return;
@@ -80,15 +161,26 @@ export function HistoryPagination({
       if (jump && stop) {
         batch.current = null;
         armed.current = false;
-        const form = document.getElementById(
-          questionAnchor(jump.questionItemId),
+        const form = region.current?.querySelector<HTMLElement>(
+          (focused ? ".question-window " : "") +
+            "#" +
+            CSS.escape(questionAnchor(jump.questionItemId)),
         );
+        if (
+          !form &&
+          focused &&
+          document.getElementById(questionAnchor(jump.questionItemId))
+        ) {
+          setFocused(null);
+          return;
+        }
         if (form && region.current?.contains(form)) {
           focusQuestion(reader, form);
           initialDone.current = true;
           stop();
           return;
         }
+        if (fallback !== jump.questionItemId) return;
         // The queue can refer to a turn or item beyond the normal reader budget.
         // Only page through items within the target turn.
         if (busy.current) return;
@@ -100,7 +192,7 @@ export function HistoryPagination({
         else stop(true);
         return;
       }
-      if (busy.current || failure || !ready) return;
+      if (focused || busy.current || failure || !ready) return;
       if (!more) {
         batch.current = null;
         initialDone.current = true;
@@ -181,10 +273,22 @@ export function HistoryPagination({
     loadEarlierTurns,
     revision,
     jump,
+    focused,
+    fallback,
     stop,
     hasEarlierTurns,
     error,
   ]);
+
+  useEffect(() => {
+    const submitted = (event: Event) => {
+      if ((event as CustomEvent).detail.threadId !== tid) return;
+      if (jump) stop?.();
+      setFocused(null);
+    };
+    window.addEventListener("samaya:input-queued", submitted);
+    return () => window.removeEventListener("samaya:input-queued", submitted);
+  }, [tid, jump, stop]);
 
   async function retry() {
     if (busy.current) return;
@@ -202,8 +306,56 @@ export function HistoryPagination({
     }
   }
 
+  if (focused)
+    return (
+      <section className="question-window" aria-label="原题所在的对话记录">
+        <div className="history-pagination">
+          {focused.earlier && (
+            <button disabled={moving} onClick={() => void move("earlier")}>
+              更早消息
+            </button>
+          )}
+          {focused.newer && (
+            <button disabled={moving} onClick={() => void move("newer")}>
+              较新消息
+            </button>
+          )}
+          <button
+            onClick={() => {
+              stop?.();
+              setFocused(null);
+              requestAnimationFrame(() => {
+                const reader = region.current?.closest(".detail-scroll");
+                if (reader) reader.scrollTop = reader.scrollHeight;
+              });
+            }}
+          >
+            返回最新消息
+          </button>
+          {windowError && <span role="alert">此页暂时无法读取，请重试</span>}
+        </div>
+        {!focused.data.some(({ item }) =>
+          ["userMessage", "agentMessage", "plan"].includes(item.type),
+        ) && (
+          <p className="work-history-notice">
+            本页仅有执行记录，可继续翻页查看对话。
+          </p>
+        )}
+        {focused.data.map((entry) => {
+          const item = historyItem(entry);
+          return ["userMessage", "agentMessage", "plan"].includes(item.type) ? (
+            <ItemView
+              key={item.id}
+              item={item}
+              turnId={focused.turnId}
+              threadId={tid}
+            />
+          ) : null;
+        })}
+      </section>
+    );
   return (
-    <div className="history-pagination">
+    <div className="history-pagination" data-history-before={more || !ready}>
       {failure ? (
         <span role="alert" title={failure}>
           更早对话加载失败{" "}

@@ -292,15 +292,9 @@ export function WorkspaceNavigation({
                 cwd={cwd}
                 manage={manage}
                 visibility={visibility}
+                create={create}
+                connected={connected}
               />
-              <button
-                className="nav-workspace-create"
-                disabled={!connected}
-                aria-label={`在 ${name} 工作区新建会话`}
-                onClick={() => create(cwd)}
-              >
-                ＋
-              </button>
             </div>
             {expanded[cwd] && (
               <div className="nav-workspace-threads">

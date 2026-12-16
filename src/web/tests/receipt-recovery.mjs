@@ -205,7 +205,7 @@ try {
   });
   await p.waitForFunction(() => typeof window.__releaseLock === "function");
   await send.click();
-  await expect(p.locator('.operation-feedback[role="alert"]')).toContainText(
+  await expect(p.locator('.outgoing-problem[role="alert"]')).toContainText(
     "其它页面正在提交",
   );
   await expect(editor).toBeEnabled();
@@ -226,6 +226,10 @@ try {
   await editor.fill("已受理但尚未进入会话的内容");
   await send.click();
   await expect(editor).toHaveText("");
+  // The optimistic clear precedes the POST. Wait for this 202 before
+  // selecting the operation whose failure will be replayed after reload.
+  await expect(p.locator(".outgoing-progress")).toContainText("等待接收");
+  expect(posts).toHaveLength(3);
   const accepted = posts.at(-1).operationId;
   const recovery = p.getByRole("button", { name: /暂存内容，/ });
   const pending = p.getByRole("region", { name: "暂存内容", exact: true });

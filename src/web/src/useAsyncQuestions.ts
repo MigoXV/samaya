@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, pendingOperations } from "./api";
 import type { PendingOperation } from "./api";
 import type { AsyncQuestionReply } from "./question-reply";
+import type { AnswerDraft } from "./async-question-context";
 import type { Receipt } from "./types";
 
 export type AsyncQuestion = {
@@ -10,6 +11,7 @@ export type AsyncQuestion = {
   turnId: string;
   title: string;
   options: string[];
+  expiresAtMs?: number;
   state: "open" | "sending" | "sent" | "uncertain";
 };
 
@@ -22,12 +24,13 @@ export type QuestionSession = {
 
 // The owning view is keyed by thread. Keep successful replies and skips out of
 // older in-flight snapshots, including those from a server still returning "sent".
-export function useAsyncQuestions({
-  threadId,
-  connected,
-  editable,
-  send,
-}: QuestionSession) {
+export function useAsyncQuestions(
+  { threadId, connected, editable, send }: QuestionSession,
+  drafts: Map<string, AnswerDraft>,
+) {
+  const inFlight = useRef(new Set<string>());
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState(false);
   const [questions, setQuestions] = useState<AsyncQuestion[]>([]);
   const [loadError, setLoadError] = useState(false);
   const resolved = useRef(new Set<string>());
@@ -38,6 +41,23 @@ export function useAsyncQuestions({
     resolved.current.add(id);
     setQuestions((list) => list.filter((q) => q.questionItemId !== id));
   }, []);
+
+  useEffect(() => {
+    const expires = questions.flatMap((q) =>
+      q.state === "open" && q.expiresAtMs && q.expiresAtMs > Date.now()
+        ? [q.expiresAtMs]
+        : [],
+    );
+    if (!expires.length) return;
+    const timer = window.setTimeout(
+      () => reload.current(),
+      Math.min(
+        2147483647,
+        Math.max(0, Math.min(...expires) - Date.now() + 100),
+      ),
+    );
+    return () => window.clearTimeout(timer);
+  }, [questions]);
 
   useEffect(() => {
     if (!connected) return;
@@ -74,7 +94,23 @@ export function useAsyncQuestions({
                 : q,
             );
         }
-        setQuestions(next);
+        setQuestions((old) => {
+          const kept = old.filter((q) => {
+            const id = q.questionItemId;
+            const draft = drafts.get(id);
+            return (
+              !!q.expiresAtMs &&
+              q.expiresAtMs <= Date.now() &&
+              !resolved.current.has(id) &&
+              !next.some((row) => row.questionItemId === id) &&
+              (inFlight.current.has(id) ||
+                uncertain.has(id) ||
+                draft?.choice ||
+                draft?.custom.trim())
+            );
+          });
+          return kept.concat(next);
+        });
         setLoadError(false);
       } catch {
         if (!controller.signal.aborted) setLoadError(true);
@@ -121,13 +157,44 @@ export function useAsyncQuestions({
       window.removeEventListener("samaya:async-questions", onChange);
       window.removeEventListener("samaya:receipt-resolved", onReceipt);
     };
-  }, [threadId, connected, path, finish]);
+  }, [threadId, connected, path, finish, drafts]);
 
   return {
     questions,
     loadError,
     connected,
-    disabled: !connected || !editable || loadError,
+    disabled: !connected || !editable || loadError || clearing,
+    clearError,
+    skipAll: async () => {
+      if (clearing) return;
+      const questionItemIds = questions
+        .filter(
+          (q) => q.state === "open" && !inFlight.current.has(q.questionItemId),
+        )
+        .map((q) => q.questionItemId);
+      if (!questionItemIds.length) return;
+      setClearing(true);
+      setClearError(false);
+      try {
+        const { skipped } = await api<{ skipped: string[] }>(
+          path + "/skip-all",
+          {
+            method: "POST",
+            body: JSON.stringify({ questionItemIds }),
+            signal: AbortSignal.timeout(45000),
+          },
+        );
+        for (const id of skipped) resolved.current.add(id);
+        setQuestions((list) =>
+          list.filter((q) => !resolved.current.has(q.questionItemId)),
+        );
+      } catch {
+        setClearError(true);
+      } finally {
+        setClearing(false);
+        reload.current();
+      }
+    },
     retry: () => reload.current(),
     skip: async (questionItemId: string) => {
       try {
@@ -143,6 +210,7 @@ export function useAsyncQuestions({
     },
     send: async (reply: AsyncQuestionReply) => {
       try {
+        inFlight.current.add(reply.questionItemId);
         const receipt = await send(reply);
         if (!receipt) throw new Error("此问题正在提交中。");
         if (receipt.state !== "succeeded") return false;
@@ -167,6 +235,7 @@ export function useAsyncQuestions({
         );
         return false;
       } finally {
+        inFlight.current.delete(reply.questionItemId);
         reload.current();
       }
     },

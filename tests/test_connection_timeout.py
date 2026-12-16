@@ -164,3 +164,30 @@ async def test_optional_read_isolated_from_live_connection(
             await asyncio.wait_for(sockets[1].wait_closed(), 3)
         finally:
             await asyncio.wait_for(connection.close(), 5)
+
+
+async def test_large_history_timeout_keeps_writer_and_next_read_alive(tmp_path, monkeypatch):
+    monkeypatch.setattr("samaya.codex.connection.RPC_TIMEOUT", 0.02)
+    conn = Connection(Settings(data_dir=tmp_path), AsyncMock(), AsyncMock(), Mock())
+    conn.adapter = AsyncMock()
+    conn.state = "connected"
+    slow, healthy = AsyncMock(), AsyncMock()
+
+    async def wait(*args):
+        await asyncio.Event().wait()
+
+    slow.request.side_effect = wait
+    healthy.request.return_value = {"data": []}
+    readers = iter([slow, healthy])
+    monkeypatch.setattr("samaya.codex.connection.Adapter", lambda socket: next(readers))
+    try:
+        with pytest.raises(ConnectionError, match="历史读取"):
+            await conn.rpc("thread/items/list", {"limit": 100})
+        slow.close.assert_awaited_once()
+        conn.adapter.close.assert_not_called()
+        assert conn.state == "connected"
+        for _ in range(2):
+            assert await conn.rpc("thread/items/list", {"limit": 100}) == {"data": []}
+        healthy.start.assert_awaited_once()
+    finally:
+        await conn.close()

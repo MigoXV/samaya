@@ -1,3 +1,13 @@
+.history-view:has(> .question-window) > :not(.question-window) {
+  display: none;
+}
+.question-window > .history-pagination {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-primary);
+  padding-block: 6px;
+}
 .history-pagination {
   min-height: 24px;
   display: flex;
@@ -6,6 +16,12 @@
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 20px;
+}
+/* Fill above a short latest page while preceding turns load. Keep this
+   outside .history-view so it never counts towards pagination's budget. */
+.reading-content:has(.history-pagination[data-history-before="true"]):has(.history-view[data-conversation="true"]) {
+  min-height: 100%;
+  align-content: end;
 }
 .task-detail .detail-scroll {
   overflow-anchor: none;

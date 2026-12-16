@@ -1,5 +1,6 @@
 import { InlineQuestions } from "./AsyncQuestionQueue";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { CommandOutputReader } from "./command-output";
 import { CopyButton } from "./CopyButton";
 import { ToolSummary } from "./ToolSummary";
 import { UserMessage } from "./UserMessage";
@@ -194,7 +195,8 @@ export function ItemView({
       />
     );
   if (item.type === "reasoning") return null;
-  if (item.type === "commandExecution") return <CommandRecord item={item} />;
+  if (item.type === "commandExecution")
+    return <CommandRecord item={item} threadId={threadId} turnId={turnId} />;
   if (item.type === "fileChange")
     return (
       <details className="tool">
@@ -450,7 +452,74 @@ export function RequestForm({
   );
 }
 
-function CommandRecord({ item }: { item: Item }) {
+function DeferredOutput({
+  threadId,
+  turnId,
+  itemId,
+}: {
+  threadId: string;
+  turnId: string;
+  itemId: string;
+}) {
+  const read = useContext(CommandOutputReader);
+  const [output, setOutput] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!read) return;
+    let active = true;
+    const path =
+      "/threads/" +
+      encodeURIComponent(threadId) +
+      "/turns/" +
+      encodeURIComponent(turnId) +
+      "/command-output?itemId=" +
+      encodeURIComponent(itemId);
+    void read(path).then(
+      (text) => {
+        if (active) setOutput(text);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [read, threadId, turnId, itemId, attempt]);
+  if (failed)
+    return (
+      <div role="alert">
+        命令输出暂时无法读取{" "}
+        <button
+          type="button"
+          onClick={() => {
+            setFailed(false);
+            retry((n) => n + 1);
+          }}
+        >
+          重新读取
+        </button>
+      </div>
+    );
+  return output === undefined ? (
+    <span role="status">正在读取命令输出…</span>
+  ) : (
+    <pre tabIndex={0} aria-label="命令输出">
+      {output}
+    </pre>
+  );
+}
+
+function CommandRecord({
+  item,
+  threadId,
+  turnId,
+}: {
+  item: Item;
+  threadId?: string;
+  turnId?: string;
+}) {
   const key = "samaya.tool." + item.id;
   const [open, setOpen] = useState(
     () =>
@@ -478,9 +547,20 @@ function CommandRecord({ item }: { item: Item }) {
           {item.command || "服务端未提供命令"}
         </pre>
         {item.cwd && <p className="muted">启动目录：{item.cwd}</p>}
-        <pre tabIndex={0} aria-label="命令输出">
-          {item.aggregatedOutput || "尚无可用输出"}
-        </pre>
+        {item.samayaOutputDeferred && threadId && turnId ? (
+          open && (
+            <DeferredOutput
+              key={item.id}
+              itemId={item.id}
+              threadId={threadId}
+              turnId={turnId}
+            />
+          )
+        ) : (
+          <pre tabIndex={0} aria-label="命令输出">
+            {item.aggregatedOutput || "尚无可用输出"}
+          </pre>
+        )}
       </div>
     </details>
   );

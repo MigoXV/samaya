@@ -27,9 +27,15 @@ try {
       model: "model-a",
       displayName: "Model A",
       isDefault: true,
-      effortOptions: ["low", "medium", "high", "xhigh", "max", "ultra"].map(
-        (value) => ({ value, label: value }),
-      ),
+      effortOptions: [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+      ].map((value) => ({ value, label: value })),
       defaultEffort: "medium",
       serviceTiers: [
         { id: "ultrafast", name: "Ultrafast" },
@@ -273,15 +279,35 @@ try {
   await expect(slider).toBeEnabled();
   await slider.focus();
   await page.keyboard.press("End");
-  await expect(trigger).toContainText("极致");
+  await expect(trigger).toContainText("持续");
+  await expect(slider).toHaveAttribute("max", "4");
   await expect(trigger).toBeEnabled();
-  await expect(page.locator(".model-menu")).toBeVisible();
-  await expect(slider).toBeEnabled();
-  await slider.focus();
-  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".model-menu")).toContainText("持续推进长时间任务");
+  expect(selections.at(-1).body.args.value).toBe("persistent");
+  await expect(
+    page.getByRole("button", { name: "重置推理强度", exact: true }),
+  ).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      Math.abs((await progress.boundingBox()).width - trackBox.width),
+    )
+    .toBeLessThan(1);
+  const oldWrites = selections.length;
+  await page.getByRole("button", { name: "更多强度" }).click();
+  expect(selections.length).toBe(oldWrites);
+  await page.getByRole("button", { name: /Ultra/ }).click();
+  await expect(trigger).toContainText("极致");
+  await expect(page.getByRole("button", { name: /Ultra/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByRole("button", { name: /Max/ }).click();
   await expect(trigger).toContainText("极深");
   await expect(trigger).toBeEnabled();
-  await page.getByRole("button", { name: "重置推理强度", exact: true }).click();
+  await page
+    .locator(".effort-choices")
+    .getByRole("button", { name: "标准" })
+    .click();
   await expect(trigger).toContainText("标准");
   expect(selections.at(-1).body.args.value).toBe("medium");
   await expect(fastEntry.locator(".speed-bolt-front")).toHaveCSS(
@@ -599,8 +625,9 @@ try {
   );
   await page.keyboard.press("Escape");
   await page
-    .getByRole("button", { name: "在 Samaya 工作区新建会话", exact: true })
+    .getByRole("button", { name: "Samaya 工作区菜单", exact: true })
     .click();
+  await page.getByRole("menuitem", { name: "新建会话" }).click();
   await expect(fastEntry).toHaveAccessibleName(/当前标准/);
   await fastEntry.click();
   await expect(fastEntry).toHaveAccessibleName(/当前快速/);

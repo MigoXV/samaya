@@ -26,7 +26,7 @@ def native(tmp_path):
             "defaultReasoningEffort": "medium",
             "supportedReasoningEfforts": [
                 {"reasoningEffort": v, "description": v}
-                for v in ("low", "medium", "ultra")
+                for v in ("low", "medium", "ultra", "persistent")
             ],
             "serviceTiers": [{"id": "priority", "name": "Fast"}],
         },
@@ -128,6 +128,7 @@ async def test_model_switch_is_one_compatible_patch(native, target, effort, tier
     [
         ("model", "b", "model"),
         ("reasoning", "medium", "reasoningEffort"),
+        ("reasoning", "persistent", "reasoningEffort"),
         ("fast", "default", "serviceTier"),
     ],
 )

@@ -10,7 +10,8 @@ export type Item = {
   command?: string;
   cwd?: string;
   status?: string;
-  aggregatedOutput?: string;
+  aggregatedOutput?: string | null;
+  samayaOutputDeferred?: boolean;
   exitCode?: number;
   changes?: { path: string; kind: unknown; diff?: string }[];
   [key: string]: unknown;

@@ -41,6 +41,8 @@ class SessionQueries:
         self.setting_changed = ChangeSignal()
         self.settings_revision = 0
         self.open_reads = ReadCache(ttl=0)
+        self.item_reads = ReadCache(ttl=0)
+        self.plan_reads = ReadCache(ttl=30)
         self.join_reads = ReadCache(ttl=0)
         self.join_generation: str | None = None
         self.joined: set[str] = set()
@@ -306,7 +308,7 @@ class SessionQueries:
         cursor: str | None = None,
         limit: int = 20,
         *,
-        items_view: str = "summary",
+        items_view: str = "notLoaded",
     ) -> dict:
         summary = (await self.read(tid, include_turns=False))["thread"]
         if self.is_fresh(summary):
@@ -359,26 +361,33 @@ class SessionQueries:
         }
 
     async def latest_plan(self, tid: str) -> dict:
-        page = await self.turns(tid, limit=1, items_view="full")
+        page = await self.turns(tid, limit=1)
         if page.get("historyAvailable") is False:
             raise ValueError(HISTORY_UNAVAILABLE)
         turn = next(iter(page["data"]), None)
         turn_id = turn["id"] if turn else None
         plan = None
         if turn and turn["status"] == "completed":
-            item = next(
-                (
-                    item
-                    for item in reversed(turn.get("items") or [])
-                    if item["type"] == "plan" and (item.get("text") or "").strip()
-                ),
-                None,
+
+            async def find_plan():
+                async for entries in self.item_pages(tid, turn["id"]):
+                    for entry in entries:
+                        candidate = entry["item"]
+                        if (
+                            candidate["type"] == "plan"
+                            and (candidate.get("text") or "").strip()
+                        ):
+                            return candidate["id"]
+                return None
+
+            item = await self.plan_reads.get(
+                (self.connection.connection_id, tid, turn_id), find_plan
             )
             if item:
                 plan = {
                     "turnId": turn_id,
-                    "planItemId": item["id"],
-                    "execution": self.store.plan_execution((tid, turn_id, item["id"])),
+                    "planItemId": item,
+                    "execution": self.store.plan_execution((tid, turn_id, item)),
                 }
         return {"latestTurnId": turn_id, "plan": plan}
 
@@ -406,8 +415,97 @@ class SessionQueries:
             if not cursor:
                 return rows
 
+    async def item_window(
+        self, tid: str, turn_id: str, anchor: str, direction: str, *, radius: int = 20
+    ) -> dict:
+        """Address an older question without replaying intervening pages."""
+
+        async def page(item_id, order, limit):
+            return await self.connection.rpc(
+                "thread/items/list",
+                {
+                    "threadId": tid,
+                    "turnId": turn_id,
+                    "limit": limit,
+                    "sortDirection": order,
+                    "cursor": {"type": "item", "itemId": item_id} if item_id else None,
+                },
+            )
+
+        generation = self.connection.connection_id
+        if direction == "around":
+            # The native item cursor is exclusive. Read back from one item
+            # beyond the desired window so the source is included verbatim.
+            after = (await page(anchor, "asc", radius + 1))["data"]
+            edge = after[-1]["item"]["id"] if len(after) == radius + 1 else None
+            result = await page(edge, "desc", radius * 2 + 1)
+            if not any(row["item"]["id"] == anchor for row in result["data"]):
+                raise ValueError("无法定位原始记录")
+            before, newer = bool(result.get("nextCursor")), bool(edge)
+        else:
+            result = await page(anchor, "asc" if direction == "newer" else "desc", 41)
+            more = bool(result.get("nextCursor"))
+            before, newer = (True, more) if direction == "newer" else (more, True)
+        if generation != self.connection.connection_id:
+            raise ConnectionError("会话连接已变化，请重新读取")
+        entries = result["data"]
+        return {
+            "data": entries if direction == "newer" else entries[::-1],
+            "earlier": before,
+            "newer": newer,
+        }
+
+    async def command_output(self, tid: str, turn_id: str, item_id: str) -> dict:
+        try:
+            window = await self.item_window(tid, turn_id, item_id, "around", radius=0)
+            item = window["data"][0]["item"]
+        except JsonRpcError as exc:
+            if "-32602" not in str(exc) and "-32601" not in str(exc):
+                raise
+            # Older servers accept only sequential cursors.
+            item = None
+            async for entries in self.item_pages(tid, turn_id):
+                item = next(
+                    (e["item"] for e in entries if e["item"]["id"] == item_id), None
+                )
+                if item:
+                    break
+        if (
+            not item
+            or item["id"] != item_id
+            or item["type"] != "commandExecution"
+            or not isinstance(item.get("aggregatedOutput"), str)
+        ):
+            raise ValueError("无法读取该命令的输出")
+        return {"aggregatedOutput": item["aggregatedOutput"]}
+
+    async def item_pages(self, tid: str, turn_id: str):
+        cursor = None
+        seen = set()
+        while True:
+            page = await self.items(tid, turn_id, cursor, limit=100)
+            yield page["data"]
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return
+            if cursor in seen:
+                raise ConnectionError("历史游标未前进")
+            seen.add(cursor)
+
     async def items(
         self, tid: str, turn_id: str, cursor: str | None = None, limit: int = 50
+    ) -> dict:
+        generation = self.connection.connection_id
+        result = await self.item_reads.get(
+            (generation, tid, turn_id, cursor, limit),
+            lambda: self._items(tid, turn_id, cursor, limit),
+        )
+        if generation != self.connection.connection_id:
+            raise ConnectionError("会话连接已变化，请重新读取")
+        return result
+
+    async def _items(
+        self, tid: str, turn_id: str, cursor: str | None, limit: int
     ) -> dict:
         if tid not in self.legacy_items and not (cursor or "").startswith("legacy:"):
             try:
@@ -538,7 +636,7 @@ class SessionQueries:
                         "cursor": None,
                         "limit": 1,
                         "sortDirection": "desc",
-                        "itemsView": "summary",
+                        "itemsView": "notLoaded",
                     },
                 )
                 summary["thread"] = self.with_settings(normalize(summary["thread"]))
@@ -639,7 +737,7 @@ class SessionQueries:
                 return {"data": rows}
 
     async def idle(self, tid: str) -> dict:
-        thread = (await self.read(tid))["thread"]
+        thread = (await self.read(tid, latest_only=True))["thread"]
         if thread.get("historyAvailable") is False:
             raise ValueError(HISTORY_UNAVAILABLE)
         state = thread.get("status", {}).get("type")

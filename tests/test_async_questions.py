@@ -66,7 +66,7 @@ async def test_restore_merges_pages_live_questions_and_external_answers(runtime)
     saved = reply_item("older", 0)
 
     async def page(tid, cursor, *, items_view):
-        assert tid == "thread" and items_view == "full"
+        assert tid == "thread" and items_view == "notLoaded"
         if cursor is None:
             return {
                 "data": [{"id": "new", "items": [newer, saved]}],
@@ -315,3 +315,41 @@ def test_thread_question_endpoint_obeys_existing_auth_and_thread_scope(
             body["questionItemId"],
         )
         runtime.notify_questions.assert_awaited_once_with("demo")
+
+
+async def test_expiration_skip_snapshot_and_recovery(runtime, monkeypatch):
+    clock = 200_000_000
+    monkeypatch.setattr("samaya.decisions.async_questions.now_ms", lambda: clock)
+    runtime.sessions.turns = AsyncMock(
+        return_value={
+            "data": [
+                {"id": "current", "startedAt": clock // 1000},
+                {"id": "old", "completedAt": 1},
+            ],
+            "nextCursor": "old-page",
+        }
+    )
+
+    async def pages(tid, turn_id):
+        assert turn_id == "current"
+        yield [
+            {"item": question("new", "新", "二"), "startedAtMs": clock - 1000},
+            {"item": question("long", "长对话里的旧题"), "startedAtMs": 1},
+        ]
+
+    runtime.sessions.item_pages = pages
+    service = runtime.async_questions
+    data = (await service.snapshot("t"))["data"]
+    assert [q["title"] for q in data] == ["新", "二"]
+    assert runtime.sessions.turns.await_count == 1
+    ids = [q["questionItemId"] for q in data]
+    service.observe(
+        "item/completed",
+        event("t", "current", question("concurrent", "并发"))["params"],
+    )
+    runtime.store.question_reply_states = Mock(return_value={ids[1]: "uncertain"})
+    assert await service.skip_all("t", ids + ["unrelated", ids[0]]) == [ids[0]]
+    assert not await service.skip_all("t", ids)
+    assert [q["title"] for q in (await service.snapshot("t"))["data"]] == ["二", "并发"]
+    clock += 86400001
+    assert [q["title"] for q in (await service.snapshot("t"))["data"]] == ["二"]

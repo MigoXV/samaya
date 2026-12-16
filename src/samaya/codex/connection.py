@@ -46,6 +46,8 @@ class Connection:
         self.stopping = False
         self.catalog_lock = asyncio.Lock()
         self.usage_lock = asyncio.Lock()
+        self.history_lock = asyncio.Lock()
+        self.history_adapter: Adapter | None = None
         self.isolated_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
@@ -58,6 +60,7 @@ class Connection:
         await asyncio.gather(*self.isolated_tasks, return_exceptions=True)
         if self.runner:
             self.runner.cancel()
+        await self._close_history()
         if self.adapter:
             await self.adapter.close()
         if self.runner:
@@ -118,6 +121,7 @@ class Connection:
                 )
             finally:
                 await adapter.close()
+                await self._close_history()
             if not self.stopping:
                 await asyncio.sleep(RECONNECT_DELAY)
 
@@ -126,8 +130,57 @@ class Connection:
             raise ConnectionError("Codex 连接已断开；请等待恢复")
         return self.adapter
 
+    async def _close_history(self) -> None:
+        reader, self.history_adapter = self.history_adapter, None
+        if reader:
+            await reader.close()
+
+    async def _history(self, method: str, params: dict) -> dict:
+        # One reusable read-only transport. Never interrupt the writer or the
+        # live subscription when a large page times out.
+        generation = self.connection_id
+        async with self.history_lock:
+            self.connected()
+            if self.stopping or self.connection_id != generation:
+                raise ConnectionError("连接已变化，请重新读取历史")
+            if self.history_adapter is None:
+                self.history_adapter = Adapter(self.config.socket)
+                try:
+                    await asyncio.wait_for(self.history_adapter.start(), 15)
+                except (OSError, TransportClosedError, asyncio.TimeoutError) as exc:
+                    await self._close_history()
+                    raise ConnectionError("无法连接历史读取服务") from exc
+                except BaseException:
+                    await self._close_history()
+                    raise
+            reader = self.history_adapter
+            if not reader or self.connection_id != generation:
+                raise ConnectionError("连接已变化，请重新读取历史")
+            try:
+                result = await asyncio.wait_for(
+                    reader.request(method, params), RPC_TIMEOUT
+                )
+                if (
+                    reader is not self.history_adapter
+                    or self.connection_id != generation
+                ):
+                    raise ConnectionError("连接已变化，请重新读取历史")
+                return result
+            except (TransportClosedError, asyncio.TimeoutError) as exc:
+                await self._close_history()
+                raise ConnectionError("历史读取暂时不可用，请重试") from exc
+            except asyncio.CancelledError:
+                await self._close_history()
+                raise
+
     async def rpc(self, method: str, params: dict | None = None) -> dict:
         adapter = self.connected()
+        if params and (
+            (method == "thread/items/list" and params.get("limit", 0) > 12)
+            or (method == "thread/read" and params.get("includeTurns"))
+            or (method == "thread/turns/list" and params.get("itemsView") == "full")
+        ):
+            return await self._history(method, params)
         if method == "app/list":
             # App discovery can stall while the daemon contacts external services.
             # Keep its blocking SDK waiter off the transport that owns live work.

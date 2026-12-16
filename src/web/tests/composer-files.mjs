@@ -192,6 +192,7 @@ try {
   failSend = false;
   await input.press("Enter");
   await expect(cards).toHaveCount(0);
+  await expect.poll(() => calls.some((c) => c.action === "send")).toBe(true);
   const sent = calls.find(
     (c) => c.action === "send" && c.body.threadId === "demo-6",
   );
@@ -215,8 +216,12 @@ try {
   await expect(cards.first()).toHaveAttribute("data-status", "ready");
   await expect(input).toHaveText("");
   await expect(send).toHaveAttribute("data-action", "send");
+  await expect(send).toBeEnabled();
   await input.press("Enter");
   await expect(cards).toHaveCount(0);
+  await expect
+    .poll(() => calls.filter((c) => c.action === "send").length)
+    .toBe(2);
   expect(calls.findLast((c) => c.action === "send").body.files).toHaveLength(1);
   await picker.setInputFiles(
     Array.from({ length: 6 }, (_, index) => ({

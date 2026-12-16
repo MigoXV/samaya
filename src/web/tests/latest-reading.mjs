@@ -90,8 +90,23 @@ expect(
     .filter((url) => url.includes("/items"))
     .every((url) => url.includes("limit=100")),
 ).toBe(true);
+const editor = page.locator(".task-composer .composer-editor");
+await editor.click();
+for (let i = 0; i < 10; i++) {
+  await editor.press("Shift+Enter");
+  await expect.poll(distance).toBeLessThan(2);
+}
+await expect
+  .poll(() =>
+    editor.evaluate((n) => n.scrollHeight - n.clientHeight - n.scrollTop),
+  )
+  .toBeLessThan(2);
 await reader.evaluate((el) => (el.scrollTop -= 400));
 await expect.poll(distance).toBeGreaterThan(390);
+const readingTop = await reader.evaluate((el) => el.scrollTop);
+await editor.press("Shift+Enter");
+await expect.poll(() => reader.evaluate((el) => el.scrollTop)).toBe(readingTop);
+await editor.fill("");
 await expect(page.locator(".jump-latest")).toHaveCount(0);
 const marker = page.locator('[data-item-id="latest-19"]');
 await reader.evaluate((el) => (el.scrollTop = 0));

@@ -10,13 +10,22 @@ import { ImagePreview } from "./ImagePreview";
 import "./user-message.css";
 import { InlineLinks } from "./InlineLinks";
 
-export function UserMessage({ item }: { item: Item }) {
+export function UserMessage({
+  item,
+  localFiles,
+}: {
+  item: Item;
+  localFiles?: { id: string; name: string; size: number }[];
+}) {
   const [preview, setPreview] = useState<{ src: string; alt: string } | null>(
     null,
   );
-  const { text, files } = fileMessage(
-    item.content?.map((c) => c.text || "").join("\n") || item.text || "",
+  const { text, files: sentFiles } = fileMessage(
+    item.content?.flatMap((c) => (c.text ? [c.text] : [])).join("\n") ||
+      item.text ||
+      "",
   );
+  const files = localFiles ?? sentFiles;
   const parts = userMessageParts(text);
   const originals = useContext(AsyncQuestionContext)?.originals;
   const images =
@@ -30,7 +39,10 @@ export function UserMessage({ item }: { item: Item }) {
   return (
     <>
       {!!files.length && (
-        <div className="user-message-files" aria-label="已发送文件">
+        <div
+          className="user-message-files"
+          aria-label={localFiles ? "消息附件" : "已发送文件"}
+        >
           {files.map((file) => (
             <div className="composer-file" key={file.id}>
               <FileText size={18} aria-hidden="true" />
@@ -45,9 +57,12 @@ export function UserMessage({ item }: { item: Item }) {
         </div>
       )}
       {!!images.length && (
-        <div className="user-message-images" aria-label="已发送图片">
+        <div
+          className="user-message-images"
+          aria-label={localFiles ? "消息图片" : "已发送图片"}
+        >
           {images.map((src, index) => {
-            const alt = `已发送图片 ${index + 1}`;
+            const alt = `${localFiles ? "消息图片" : "已发送图片"} ${index + 1}`;
             return (
               <button
                 key={index}

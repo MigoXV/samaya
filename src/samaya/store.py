@@ -218,6 +218,13 @@ class Store:
             )
         }
 
+    def skip_questions(self, tid: str, identities: list[str]) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO skipped_async_questions VALUES (?,?)",
+                [(tid, identity) for identity in identities],
+            )
+
     def skip_question(self, tid: str, identity: str) -> bool:
         with self.db:
             return bool(

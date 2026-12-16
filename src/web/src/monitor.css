@@ -1351,12 +1351,42 @@
   color: var(--text-secondary);
   font-size: 12px;
 }
-.jump-latest {
+.reader-jumps {
   position: absolute;
   bottom: 12px;
   right: 24px;
-  min-height: 32px;
+  display: grid;
+  gap: 8px;
+  z-index: 1;
+}
+.task-detail .reader-jumps button {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
   background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--text-secondary);
+}
+.task-detail .reader-jumps button:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+@media (max-width: 720px), (pointer: coarse) {
+  .reader-jumps {
+    right: 12px;
+    bottom: 16px;
+    gap: 16px;
+  }
+  .reader-jumps button::before {
+    content: "";
+    position: absolute;
+    inset: -5px;
+  }
 }
 .detail-footer {
   display: block;

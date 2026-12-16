@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -14,6 +15,13 @@ from samaya.cache import ReadCache
 if TYPE_CHECKING:
     from samaya.sessions.queries import SessionQueries
     from samaya.store import Store
+
+QUESTION_TTL_MS = 24 * 3600 * 1000
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
 
 TOOL = "request_user_input_async"
 REPLY_TAG = "send_user_message_question_reply"
@@ -94,7 +102,7 @@ class QuestionQueue:
     answered: set[str] = field(default_factory=set)
     ready: bool = False
 
-    def observe(self, turn_id: str, item: dict) -> bool:
+    def observe(self, turn_id: str, item: dict, at: int | None = None) -> bool:
         if item.get("type") == "userMessage":
             text = item.get("text")
             if not isinstance(text, str) or not text:
@@ -122,7 +130,16 @@ class QuestionQueue:
                 continue
             identity = question_id(item_id, index)
             options = question.get("options")
+            created = item.get("startedAtMs") or at or item.get("completedAtMs")
+            expiry = (
+                int(created) + QUESTION_TTL_MS
+                if created
+                else self.questions.get(identity, {}).get(
+                    "expiresAtMs", now_ms() + QUESTION_TTL_MS
+                )
+            )
             entry = {
+                "expiresAtMs": expiry,
                 "questionItemId": identity,
                 "sourceItemId": item_id,
                 "turnId": turn_id,
@@ -175,11 +192,19 @@ class AsyncQuestions:
             return False
         queue = self.queues.get(tid)
         if queue is not None:
-            return queue.observe(params.get("turnId") or "", item)
+            return queue.observe(
+                params.get("turnId") or "",
+                item,
+                params.get("startedAtMs") or params.get("completedAtMs"),
+            )
         # An open browser can outlive its cached queue. Notify it to recover
         # history when an async item arrives for an uncached thread.
         latest = QuestionQueue()
-        return latest.observe(params.get("turnId") or "", item) or bool(latest.answered)
+        return latest.observe(
+            params.get("turnId") or "",
+            item,
+            params.get("startedAtMs") or params.get("completedAtMs"),
+        ) or bool(latest.answered)
 
     async def _queue(self, tid: str) -> QuestionQueue:
         connection = self.sessions.connection
@@ -196,18 +221,56 @@ class AsyncQuestions:
             # answer IDs while loading, then merge events received during recovery.
             known = QuestionQueue()
             pages = []
+            cutoff = now_ms() - QUESTION_TTL_MS
+            pending = {
+                key
+                for key, state in self.store.question_reply_states(tid).items()
+                if state in ("sending", "uncertain")
+            }
+
+            # Never age out an unresolved send, even after a service restart.
+            async def collect(turn):
+                if turn.get("items"):
+                    yield [{"item": item} for item in turn["items"]]
+                    return
+                async for entries in self.sessions.item_pages(tid, turn["id"]):
+                    yield reversed(entries)
+
             seen = {None}
             cursor = None
             while True:
-                page = await self.sessions.turns(tid, cursor, items_view="full")
+                page = await self.sessions.turns(tid, cursor, items_view="notLoaded")
                 if page.get("historyAvailable") is False:
                     raise ConnectionError("待答问题历史暂时不可用")
-                page_questions = QuestionQueue()
-                for turn in reversed(page["data"]):
-                    for item in turn.get("items") or []:
-                        page_questions.observe(turn["id"], item)
-                pages.append(page_questions.questions)
-                known.answered.update(page_questions.answered)
+                reached_cutoff = False
+                for turn in page["data"]:
+                    end = (turn.get("completedAt") or 0) * 1000
+                    if end and end <= cutoff and not pending:
+                        reached_cutoff = True
+                        continue
+                    fallback = end or (turn.get("startedAt") or 0) * 1000
+                    async for entries in collect(turn):
+                        part = QuestionQueue()
+                        for entry in entries:
+                            item = entry["item"]
+                            if (
+                                item.get("questions")
+                                or item.get("type") == "userMessage"
+                            ):
+                                part.observe(
+                                    turn["id"],
+                                    item,
+                                    entry.get("startedAtMs")
+                                    or entry.get("completedAtMs")
+                                    or item.get("completedAtMs")
+                                    or fallback,
+                                )
+                        if part.questions:
+                            pages.append(part.questions)
+                            pending.difference_update(part.questions)
+                        known.answered.update(part.answered)
+                if reached_cutoff and not pending:
+                    break
                 cursor = page.get("nextCursor")
                 if not cursor:
                     break
@@ -253,13 +316,31 @@ class AsyncQuestions:
         # A successful start/steer already owns this answer. The native
         # userMessage can arrive much later and still reconciles independently.
         hidden.update(key for key, state in operations.items() if state == "sent")
+        now = now_ms()
         return {
             "data": [
                 {**entry, "state": operations.get(identity, "open")}
                 for identity, entry in queue.questions.items()
                 if identity not in hidden
+                and (
+                    entry["expiresAtMs"] > now
+                    or operations.get(identity) in ("sending", "uncertain")
+                )
             ]
         }
+
+    async def skip_all(self, tid: str, identities: list[str]) -> list[str]:
+        # Intersect a client snapshot with live, unanswered IDs. New questions,
+        # in-flight claims and uncertain receipts must survive a concurrent click.
+        requested = {native_question_id(value) for value in identities}
+        queue = await self._queue(tid)
+        protected = queue.answered | self.store.question_reply_states(tid).keys()
+        protected.update(self.store.skipped_questions(tid))
+        skipped = [
+            key for key in queue.questions if key in requested and key not in protected
+        ]
+        self.store.skip_questions(tid, skipped)
+        return skipped
 
     async def skip(self, tid: str, question_item_id: str) -> bool:
         identity = native_question_id(question_item_id)
