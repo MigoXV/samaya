@@ -485,6 +485,34 @@ try {
     expect(errors).toEqual([]);
     await context.close();
   }
+  {
+    const ctx = await browser.newContext();
+    await install(ctx, fixture(1));
+    const questions = ["one", "two"].map((sourceItemId) => ({
+      sourceItemId,
+      title: sourceItemId,
+      turnId: "turn-0",
+      options: [],
+      state: "open",
+      questionItemId: identity(sourceItemId, 0),
+    }));
+    let data = questions,
+      writes = 0;
+    await ctx.route("**/async-questions", (r) => r.fulfill({ json: { data } }));
+    await ctx.route("**/async-questions/skip-all", (r) => {
+      writes++;
+      const skipped = questions.map((q) => q.questionItemId);
+      expect(r.request().postDataJSON()).toEqual({ questionItemIds: skipped });
+      data = [];
+      return r.fulfill({ json: { skipped } });
+    });
+    const page = await ctx.newPage();
+    await page.goto(base + "/?thread=" + thread);
+    await page.getByRole("button", { name: "忽略全部待回答问题" }).click();
+    await expect(page.locator(".async-question-queue")).toHaveCount(0);
+    expect(writes).toBe(1);
+    await ctx.close();
+  }
   // Jump across both pagination levels without loading unrelated item pages.
   const context = await browser.newContext({
     viewport: { width: 1280, height: 720 },
@@ -583,6 +611,32 @@ try {
   await expect(trigger).toBeVisible();
   await expect(page.locator('[data-item-id="recent"]')).toBeVisible();
   await expect(form).toHaveCount(0);
+  const windowPath = `**/api/threads/${thread}/turns/old/item-window?*`;
+  await context.route(windowPath, (route) =>
+    route.fulfill({
+      json: {
+        data: [
+          {
+            item: {
+              id: q.sourceItemId,
+              type: "agentMessage",
+              delivery: "async",
+              questions: [{ title, options }],
+              text: title,
+            },
+          },
+        ],
+        earlier: true,
+        newer: true,
+      },
+    }),
+  );
+  await trigger.click();
+  await expect(form).toBeFocused();
+  await expect(page.locator(".question-window")).toBeVisible();
+  expect(calls).not.toContain("earlier-items");
+  await page.getByRole("button", { name: "返回最新消息", exact: true }).click();
+  await context.unroute(windowPath);
   await trigger.click();
   await expect.poll(() => calls).toContain("earlier-items");
   await expect(trigger).toHaveAttribute("aria-busy", "true");

@@ -548,6 +548,44 @@ def test_moved_routes_keep_monitor_history_and_operation_contracts(web):
             == 200
         )
         runtime.sessions.items.assert_awaited_with("one", "turn", "older", 20)
+        large = {
+            "data": [
+                {
+                    "item": {
+                        "type": "commandExecution",
+                        "aggregatedOutput": "长日志" * 10000,
+                    }
+                }
+            ],
+            "nextCursor": "next",
+        }
+        runtime.sessions.items.return_value = large
+        runtime.sessions.item_window = AsyncMock(return_value=large)
+        for path in ["items", "item-window?anchor=source"]:
+            url = "/api/threads/one/turns/turn/" + path
+            compressed = client.get(url, headers={"Accept-Encoding": "gzip"})
+            plain = client.get(url, headers={"Accept-Encoding": "gzip;q=0"})
+            assert compressed.headers["content-encoding"] == "gzip"
+            assert "content-encoding" not in plain.headers
+            assert "Accept-Encoding" in compressed.headers["vary"]
+            assert compressed.json() == plain.json() == large
+        raw = large["data"][0]["item"]
+        raw.update({"status": "completed", "id": "cmd"})
+        paged = client.get("/api/threads/one/turns/turn/items?deferOutput=true").json()
+        assert paged["nextCursor"] == "next"
+        assert paged["data"][0]["item"]["samayaOutputDeferred"]
+        assert paged["data"][0]["item"]["aggregatedOutput"] is None
+        assert raw["aggregatedOutput"] == "长日志" * 10000
+        assert client.get(
+            "/api/threads/one/turns/turn/command-output?itemId=cmd"
+        ).json() == {"aggregatedOutput": raw["aggregatedOutput"]}
+        assert (
+            client.get(
+                "/api/threads/one/turns/turn/command-output?itemId=other"
+            ).status_code
+            == 409
+        )
+        assert client.get("/api/threads/one/turns/turn/items").json() == large
         assert client.get("/api/threads/one/turns?limit=0").status_code == 422
         assert (
             client.get("/api/threads/one/turns/turn/items?limit=101").status_code == 422

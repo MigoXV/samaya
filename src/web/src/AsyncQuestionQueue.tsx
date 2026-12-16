@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
+import { X } from "lucide-react";
 import { useAsyncQuestions } from "./useAsyncQuestions";
 import type { AsyncQuestion, QuestionSession } from "./useAsyncQuestions";
 import { AsyncQuestionContext, questionAnchor } from "./async-question-context";
@@ -20,9 +21,9 @@ export function AsyncQuestionsProvider({
   showWork,
   ...session
 }: QuestionSession & { children: ReactNode; showWork: () => void }) {
-  const queue = useAsyncQuestions(session);
   // Keep edits within this thread when the reader remounts on a tab change.
   const [drafts] = useState(() => new Map<string, AnswerDraft>());
+  const queue = useAsyncQuestions(session, drafts);
   useEffect(() => {
     const pending = new Set(queue.questions.map((q) => q.questionItemId));
     for (const id of drafts.keys()) if (!pending.has(id)) drafts.delete(id);
@@ -104,6 +105,26 @@ export function AsyncQuestionQueue() {
         >
           待回答 {questions.length}
         </button>
+      )}
+      {questions.some((q) => q.state === "open") && (
+        <button
+          type="button"
+          className="quiet async-question-clear"
+          disabled={queue.disabled}
+          aria-label="忽略全部待回答问题"
+          title="忽略本会话全部待回答问题"
+          onClick={() => {
+            stop();
+            void queue.skipAll();
+          }}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
+      {question && queue.clearError && (
+        <span className="async-question-status" role="status">
+          未能忽略问题，请重试
+        </span>
       )}
       {question && missing && !loadError && (
         <span className="async-question-status" role="status">

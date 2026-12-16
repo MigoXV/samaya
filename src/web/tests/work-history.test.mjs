@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  currentCompaction,
   historyItem,
   isProcessItem,
   groupActivities,
@@ -21,7 +22,7 @@ test("native phase is authoritative; public replies and legacy text stay outside
   );
   for (const phase of ["final_answer", "partial_answer", null, undefined])
     assert.equal(isProcessItem({ type: "agentMessage", phase }), false);
-  for (const type of ["plan", "reasoning", "contextCompaction", "userMessage"])
+  for (const type of ["plan", "reasoning", "userMessage"])
     assert.equal(isProcessItem({ type }), false);
   assert.equal(
     isProcessItem({ type: "commandExecution", source: "userShell" }),
@@ -212,4 +213,31 @@ test("user time uses item metadata; turn-start fallback requires the original us
     2000,
   );
   assert.equal(showConversationTime(1e20, 100), false);
+});
+
+test("repeated compactions end independently, including recovery with missing completion", () => {
+  const first = historyItem({
+    item: {
+      id: "one",
+      type: "contextCompaction",
+      startedAtMs: 1,
+      completedAtMs: 30,
+    },
+  });
+  const second = historyItem({
+    item: { id: "two", type: "contextCompaction" },
+    startedAtMs: 40,
+  });
+  assert.equal(isProcessItem(first), true);
+  assert.equal(currentCompaction([first]), undefined);
+  assert.equal(currentCompaction([first, second]), "two");
+  assert.equal(
+    currentCompaction([first, second, { type: "reasoning" }]),
+    undefined,
+  );
+  assert.equal(
+    currentCompaction([{ ...second, status: "completed" }]),
+    undefined,
+  );
+  assert.deepEqual(groupActivities([first, second]), [first, second]);
 });

@@ -13,12 +13,14 @@
 }
 [data-theme="vallum"] {
   color-scheme: light;
+  --scrollbar-thumb-hover: var(--av-rampart-shade);
   --button-bg: var(--av-ink-bone);
   --button-text: var(--av-pale-stone);
   --surface-raised: var(--surface);
 }
 [data-theme="abyssus"] {
   color-scheme: dark;
+  --scrollbar-thumb-hover: var(--av-startrace);
   --button-bg: var(--accent);
   --button-text: var(--on-accent);
 }

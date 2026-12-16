@@ -1,11 +1,23 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { windowHistory } from "./window-history";
 import { useStatusEntries } from "./inline-status-store";
 import { InlineStatus } from "./InlineStatus";
 import { api } from "./api";
 import { ItemView } from "./components";
+import { OutgoingMessages } from "./OutgoingMessages";
+import { reconcileInputs, useInputDeliveries } from "./input-delivery";
+import { CommandOutputReader, createCommandOutputs } from "./command-output";
 import { WorkProcess } from "./WorkProcess";
 import { ConversationTime } from "./ConversationTime";
 import {
+  currentCompaction,
   historyItem,
   mergeHistoryItems,
   isProcessItem,
@@ -55,6 +67,8 @@ export function ExecutionHistory({
   workState?: WorkState;
   tab: string;
 }) {
+  const [outputs] = useState(createCommandOutputs);
+  useEffect(() => outputs.clear, [outputs]);
   const [turns, setTurns] = useState<Turn[]>(() => {
       const cached = historyCache.get(tid)?.turns || [];
       return turnId
@@ -225,7 +239,7 @@ export function ExecutionHistory({
   }, [tid, turnId, live?.id, refreshTurns]);
   useEffect(() => {
     queueMicrotask(() => void refreshTurns());
-  }, [refreshTurns, turnId, turnStatus, live?.id, liveStatus]);
+  }, [refreshTurns, turnId, turnStatus, live?.id, liveStatus, generation]);
   useEffect(() => {
     if (!historyNotice) return;
     const timer = setInterval(() => void refreshTurns(), 15000);
@@ -302,6 +316,7 @@ export function ExecutionHistory({
   return (
     <section
       className="history-view"
+      data-conversation={tab === "work"}
       ref={region}
       aria-label={tab === "work" ? "连续执行记录" : "改动与结果"}
     >
@@ -311,6 +326,7 @@ export function ExecutionHistory({
         </p>
       )}
       <HistoryPagination
+        tid={tid}
         region={region}
         pages={[
           ...(!turnsReady ? [undefined] : []),
@@ -325,35 +341,39 @@ export function ExecutionHistory({
         }}
       />
       {tab === "work" && <InlineStatus tid={tid} turnId={null} />}
-      {[...displayedTurns.slice(0, visible)]
-        .reverse()
-        .map((t, index, ordered) => (
-          <Fragment key={t.id}>
-            <TurnHistory
-              tid={tid}
-              turn={t}
-              tab={tab}
-              latest={t.id === displayedTurns[0]?.id}
-              onPaging={reportPage}
-              working={
-                t.id === turnId
-                  ? working
-                  : t.id === live?.id &&
-                    liveStatus === "inProgress" &&
-                    workState === "running"
-              }
-              workState={workState ?? (working ? "running" : "stale")}
-              previousAtMs={
-                index
-                  ? (timeline[ordered[index - 1].id] ??
-                    lastNativeTime(ordered[index - 1], []))
-                  : undefined
-              }
-              onTimeline={reportTimeline}
-              startedAt={t.id === turnId ? turnStartedAt : undefined}
-            />
-          </Fragment>
-        ))}
+      <CommandOutputReader value={outputs.read}>
+        {[...displayedTurns.slice(0, visible)]
+          .reverse()
+          .map((t, index, ordered) => (
+            <Fragment key={t.id}>
+              <TurnHistory
+                tid={tid}
+                turn={t}
+                generation={generation}
+                tab={tab}
+                latest={t.id === displayedTurns[0]?.id}
+                onPaging={reportPage}
+                working={
+                  t.id === turnId
+                    ? working
+                    : t.id === live?.id &&
+                      liveStatus === "inProgress" &&
+                      workState === "running"
+                }
+                workState={workState ?? (working ? "running" : "stale")}
+                previousAtMs={
+                  index
+                    ? (timeline[ordered[index - 1].id] ??
+                      lastNativeTime(ordered[index - 1], []))
+                    : undefined
+                }
+                onTimeline={reportTimeline}
+                startedAt={t.id === turnId ? turnStartedAt : undefined}
+              />
+            </Fragment>
+          ))}
+      </CommandOutputReader>
+      {tab === "work" && <OutgoingMessages tid={tid} />}
       {historyNotice && <p role="status">{historyNotice}</p>}
       {!turns.length && !error && !historyNotice && (
         <p>{turnId ? "加载执行记录…" : "尚无执行轮次"}</p>
@@ -363,6 +383,7 @@ export function ExecutionHistory({
 }
 function TurnHistory({
   tid,
+  generation,
   turn,
   tab,
   latest,
@@ -375,6 +396,7 @@ function TurnHistory({
 }: {
   tid: string;
   turn: Turn;
+  generation?: string;
   tab: string;
   latest: boolean;
   working: boolean;
@@ -415,7 +437,9 @@ function TurnHistory({
     };
   }, []);
   useEffect(() => {
-    if (loaded) remember(itemCache, cacheKey, { items, cursor });
+    // Do not cache a partial window with a cursor that skips evicted messages.
+    if (items.length > 300) itemCache.delete(cacheKey);
+    else if (loaded) remember(itemCache, cacheKey, { items, cursor });
   }, [cacheKey, loaded, items, cursor]);
   const base = `/threads/${encodeURIComponent(tid)}/turns/${encodeURIComponent(turn.id)}`;
   const load = useCallback(
@@ -431,7 +455,7 @@ function TurnHistory({
           nextCursor: string | null;
         }>(
           base +
-            "/items?limit=100" +
+            "/items?limit=100&deferOutput=true" +
             (more ? "&cursor=" + encodeURIComponent(more) : ""),
           { signal: controller.signal },
         );
@@ -442,8 +466,16 @@ function TurnHistory({
           .map((x) => historyItem(x, completed.current.get(x.item.id)))
           .reverse();
         if (more) preserveReadingPosition(region.current);
-        const prepend = !!more || !hasLoaded.current;
-        setItems((old) => mergeHistoryItems(old, page, prepend));
+        // The turn replay may have already supplied items before page one.
+        // Anchor an overlapping page in place, not ahead of its own prefix.
+        const first = !hasLoaded.current;
+        setItems((old) => {
+          const ids =
+            first && old.length ? new Set(old.map((row) => row.id)) : null;
+          const prepend =
+            !!more || (first && !page.some((row) => ids?.has(row.id)));
+          return mergeHistoryItems(old, page, prepend);
+        });
         if (turn.status !== "inProgress") {
           // Reconcile observed fragments with the final native items.
           let changed = false;
@@ -520,7 +552,7 @@ function TurnHistory({
       active = false;
       clearTimeout(timer);
     };
-  }, [load, turn.status]);
+  }, [load, turn.status, generation]);
   useEffect(() => {
     if (tab !== "result") return;
     let current = true;
@@ -561,23 +593,68 @@ function TurnHistory({
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let initialSnapshot = true;
-    const renderFragments = () => setLive({ ...chunks.current });
-    const upsert = (item: Item) =>
-      setItems((old) =>
-        old.some((i) => i.id === item.id)
-          ? old.map((i) =>
-              i.id === item.id
-                ? {
-                    ...item,
-                    samayaTiming: { ...i.samayaTiming, ...item.samayaTiming },
-                  }
-                : i,
-            )
-          : [...old, item],
-      );
+    // An opening stream replays the current turn up to snapshot.cursor.
+    // Collapse historical updates by item before rendering any of them.
+    let replayThrough = 0;
+    const replay = new Map<string, Item>();
+    const renderFragments = () => {
+      if (!replayThrough) setLive({ ...chunks.current });
+    };
+    const commitItems = (updates: Map<string, Item>, historical = false) =>
+      setItems((old) => {
+        const remaining = new Map(updates);
+        const merged = old.map((item) => {
+          const update = remaining.get(item.id);
+          if (!update) return item;
+          remaining.delete(item.id);
+          return {
+            ...update,
+            samayaTiming: { ...item.samayaTiming, ...update.samayaTiming },
+          };
+        });
+        // Replay spans the entire turn. Insert any earlier items before
+        // the first shared id, even when the newest page arrived first.
+        if (historical && remaining.size && remaining.size < updates.size) {
+          const before = new Map<string, Item[]>();
+          let gap: Item[] = [];
+          for (const row of updates.values()) {
+            if (remaining.has(row.id)) gap.push(row);
+            else if (gap.length) {
+              before.set(row.id, gap);
+              gap = [];
+            }
+          }
+          return merged
+            .flatMap((row) => [...(before.get(row.id) ?? []), row])
+            .concat(gap);
+        }
+        return [...merged, ...remaining.values()];
+      });
+    const upsert = (item: Item) => {
+      if (replayThrough) replay.set(item.id, item);
+      else commitItems(new Map([[item.id, item]]));
+    };
+    const finishReplay = () => {
+      if (!replayThrough) return;
+      replayThrough = 0;
+      if (replay.size) commitItems(new Map(replay), true);
+      replay.clear();
+      renderFragments();
+    };
+    es.addEventListener("cursor", (event) => {
+      if (Number((event as MessageEvent).lastEventId) >= replayThrough)
+        finishReplay();
+    });
     es.addEventListener("snapshot", (event) => {
-      const expired =
-        JSON.parse((event as MessageEvent).data).reason === "cursor-expired";
+      const snapshot = JSON.parse((event as MessageEvent).data);
+      const expired = snapshot.reason === "cursor-expired";
+      finishReplay();
+      if (!expired && snapshot.cursor > lastEvent.current) {
+        replayThrough = snapshot.cursor;
+        // The server emits a cursor after each page. A slow replay may
+        // span many pages. On an empty stream the first new sequence is
+        // already beyond this boundary and flushes immediately below.
+      }
       // The initial history request is already running alongside the stream.
       if (!initialSnapshot || expired) {
         void load();
@@ -588,6 +665,7 @@ function TurnHistory({
     es.onmessage = (e) => {
       const seq = Number(e.lastEventId || 0);
       if (seq && seq <= lastEvent.current) return;
+      if (replayThrough && (!seq || seq > replayThrough)) finishReplay();
       if (seq) lastEvent.current = seq;
       const event = JSON.parse(e.data),
         p = event.params || {};
@@ -624,11 +702,22 @@ function TurnHistory({
         renderFragments();
       } else if (event.method === "item/started") {
         if (!completed.current.has(p.item.id))
-          upsert(historyItem({ item: p.item, startedAtMs: p.startedAtMs }));
+          upsert(
+            historyItem({
+              item:
+                p.item.type === "contextCompaction"
+                  ? { ...p.item, status: "inProgress" }
+                  : p.item,
+              startedAtMs: p.startedAtMs,
+            }),
+          );
       } else if (event.method === "item/completed") {
         // Replace the same native item, rather than adding a second streamed message.
         const item = historyItem({
-          item: p.item,
+          item:
+            p.item.type === "contextCompaction"
+              ? { ...p.item, status: p.item.status || "completed" }
+              : p.item,
           startedAtMs: p.startedAtMs,
           completedAtMs: p.completedAtMs,
         });
@@ -636,14 +725,48 @@ function TurnHistory({
         upsert(item);
         delete chunks.current[p.item.id];
         renderFragments();
+      } else if (event.method === "thread/compacted") {
+        const previous = Array.from(replay.values()).at(-1);
+        if (
+          previous?.type === "contextCompaction" &&
+          (!p.itemId || previous.id === p.itemId)
+        ) {
+          replay.set(previous.id, { ...previous, status: "completed" });
+          return;
+        }
+        setItems((old) => {
+          const id = currentCompaction(old);
+          return id && (!p.itemId || p.itemId === id)
+            ? old.map((row) =>
+                row.id === id ? { ...row, status: "completed" } : row,
+              )
+            : old;
+        });
       } else if (event.method === "samaya/turnSummaryChanged") {
         if (tab === "result") void reloadSummary();
       } else if (event.method === "turn/completed") {
         void load();
       }
     };
-    const reconcile = setInterval(() => void load(), 5000);
+    // Reconcile after a silent stream, not every five seconds during normal work.
+    let lastActivity = Date.now();
+    const active = () => {
+      lastActivity = Date.now();
+    };
+    es.addEventListener("message", active);
+    const reconcile = setInterval(() => {
+      if (
+        !document.hidden &&
+        es.readyState === EventSource.OPEN &&
+        Date.now() - lastActivity >= 45000 &&
+        !requests.current.size
+      ) {
+        active();
+        void load();
+      }
+    }, 15000);
     return () => {
+      es.removeEventListener("message", active);
       es.close();
       summaryVersion++;
       if (timer) {
@@ -652,7 +775,7 @@ function TurnHistory({
       }
       clearInterval(reconcile);
     };
-  }, [tid, turn.id, turn.status, load, base, tab]);
+  }, [tid, turn.id, turn.status, load, base, tab, generation]);
   const merged = [
     ...items,
     ...Object.entries(live)
@@ -662,6 +785,22 @@ function TurnHistory({
   useEffect(() => {
     onTimeline(turn.id, lastNativeTime(turn, items));
   }, [onTimeline, turn, items]);
+  const deliveries = useInputDeliveries(tid);
+  useLayoutEffect(() => {
+    if (deliveries.length && tab === "work") reconcileInputs(tid, items);
+  }, [deliveries, tid, items, tab]);
+  // If a successful receipt overtook a missed userMessage event, read the
+  // affected turn once. A normal native echo cancels this before it fires.
+  const unconfirmed = deliveries.find(
+    (row) => row.state === "succeeded" && row.turnId === turn.id,
+  )?.operationId;
+  useEffect(() => {
+    if (!unconfirmed || tab !== "work") return;
+    const timer = setTimeout(() => {
+      if (!requests.current.size) void load();
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [unconfirmed, tab, load]);
   const requirement = latest
     ? [...items].reverse().find((i) => i.type === "userMessage")
     : undefined;
@@ -705,6 +844,11 @@ function TurnHistory({
     else if (item.type === "agentMessage" && item.phase !== "commentary")
       answer.push(item);
   }
+  // The last exchange can contain multiple partial and final answer items.
+  // Keep both ends mounted even when the middle has been windowed out.
+  const replyStart = latest ? answer[0] : undefined;
+  const replyEnd = latest ? answer.at(-1) : undefined;
+  const isReplyEdge = (item: Item) => item === replyStart || item === replyEnd;
   finishAnswer();
   const statusEntries = useStatusEntries(tid);
   const statusAnchors = new Set(
@@ -745,6 +889,8 @@ function TurnHistory({
           !["fileChange", "agentMessage", "plan"].includes(item.type)
         }
         data-item-id={item.id}
+        data-reply-start={item === replyStart || undefined}
+        data-reply-end={item === replyEnd || undefined}
       >
         {fragment?.kind === "agentMessage" && (
           <details className="stream-notice">
@@ -813,13 +959,14 @@ function TurnHistory({
           </>
         )}
         {(process.length > 0 ||
-          active ||
+          (active && (!deliveries.length || segment.user)) ||
           (index === segments.length - 1 && durationAvailable)) && (
           <WorkProcess
             tid={tid}
             turn={{ ...turn, startedAt: startedAt ?? turn.startedAt }}
             scope={`${tid}:${turn.id}:${segment.key}`}
             items={process}
+            compacting={active ? currentCompaction(merged) : undefined}
             renderItem={renderItem}
             active={active}
             state={
@@ -834,7 +981,12 @@ function TurnHistory({
             )}
           />
         )}
-        {segment.items.filter((item) => !isProcessItem(item)).map(renderItem)}
+        {windowHistory(
+          segment.items.filter((item) => !isProcessItem(item)),
+          (item) => item.id,
+          renderItem,
+          (item) => isReplyEdge(item) || !!item.questions?.length,
+        )}
         {[...(segment.user ? [segment.user] : []), ...segment.items]
           .filter((item) => statusAnchors.has(item.id))
           .map((item) => (
@@ -927,8 +1079,20 @@ function TurnHistory({
       )}
       {tab === "work" && <InlineStatus tid={tid} turnId={turn.id} />}
       {tab === "work"
-        ? conversation
-        : merged.filter((item) => item.type !== "reasoning").map(renderItem)}
+        ? windowHistory(
+            segments,
+            (segment) => segment.key,
+            (_, index) => conversation[index],
+            (segment) =>
+              segment.items.some(
+                (item) => isReplyEdge(item) || !!item.questions?.length,
+              ),
+          )
+        : windowHistory(
+            merged.filter((item) => item.type !== "reasoning"),
+            (item) => item.id,
+            renderItem,
+          )}
     </section>
   );
 }

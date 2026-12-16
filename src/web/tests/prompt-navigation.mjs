@@ -89,7 +89,7 @@ try {
   );
   await p.reload();
   await input.fill("/sta");
-  await p.getByRole("option", { name: /\/status/ }).click();
+  await p.getByRole("option", { name: /\/status\b/ }).click();
   await expect(input).toHaveText("");
   await input.press("ArrowUp");
   await expect(input).toHaveText("/status");
@@ -104,25 +104,21 @@ try {
   await input.press("ArrowUp");
   await expect(input).toHaveText("/status");
   const sidebar = p.locator(".nav-workspaces");
-  await sidebar
-    .getByRole("button", { name: "在 Samaya 工作区新建会话", exact: true })
-    .click();
+  const startConversation = async (name) => {
+    await sidebar
+      .getByRole("button", { name: name + " 工作区菜单", exact: true })
+      .click();
+    await p.getByRole("menuitem", { name: "新建会话" }).click();
+  };
+  await startConversation("Samaya");
   const draft = p.getByRole("textbox", { name: "新会话工作要求", exact: true });
   await draft.fill("/尚未执行");
-  await sidebar
-    .getByRole("button", { name: "在 Laya 工作区新建会话", exact: true })
-    .click();
-  await sidebar
-    .getByRole("button", { name: "在 Samaya 工作区新建会话", exact: true })
-    .click();
+  await startConversation("Laya");
+  await startConversation("Samaya");
   await expect(draft).toHaveText("");
   await draft.fill("普通草稿仍要保留");
-  await sidebar
-    .getByRole("button", { name: "在 Laya 工作区新建会话", exact: true })
-    .click();
-  await sidebar
-    .getByRole("button", { name: "在 Samaya 工作区新建会话", exact: true })
-    .click();
+  await startConversation("Laya");
+  await startConversation("Samaya");
   await expect(draft).toHaveText("普通草稿仍要保留");
   console.log(
     "Prompt recall: native history, successful sends, reload, older/newer, draft restoration, multiline caret and left/right navigation passed.",

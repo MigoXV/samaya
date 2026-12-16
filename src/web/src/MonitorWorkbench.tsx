@@ -28,7 +28,7 @@ import { DraftRecovery, type RecoverableDraft } from "./DraftRecovery";
 import {
   forgetInputAttachments,
   getInputAttachments,
-  useInputDelivery,
+  dismissInput,
   type InputAttachments,
 } from "./input-delivery";
 import { printStatus } from "./inline-status-store";
@@ -846,12 +846,10 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       body.threadId &&
       !body.asyncQuestionReply
     )
-      window.dispatchEvent(
-        new CustomEvent("samaya:follow-thread", { detail: body.threadId }),
-      );
+      setTaskTab("work");
     setInFlightScopes((old) => [...old, scope]);
     if (!body.asyncQuestionReply) setBusy(scope);
-    if (!options?.localFeedback) {
+    if (!options?.localFeedback || options.attachments) {
       setError("");
       setNotice("");
     }
@@ -905,7 +903,10 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
       return result;
     } catch (e) {
       if (!body.asyncQuestionReply) operationError.current = String(e);
-      if (!options?.localFeedback) {
+      if (
+        !options?.localFeedback ||
+        (options.attachments && e instanceof DOMException)
+      ) {
         setFeedbackThread(String(body.threadId || ""));
         setError(String(e));
       }
@@ -940,13 +941,16 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
   }, [receipts, inFlightScopes]);
   useEffect(() => {
     const resolved = (event: Event) => {
-      const { entry, receipt } = (
+      const { entry, receipt, draft } = (
         event as CustomEvent<{
           entry: PendingOperation;
           receipt: Receipt;
+          draft: string | null;
         }>
       ).detail;
       if (submitting.current.has(entry.scope) || entry.asyncQuestionItemId)
+        return;
+      if (draft != null && (entry.action === "send" || entry.action === "steer"))
         return;
       if (receipt.state === "failed") {
         setFeedbackThread(entry.threadId || "");
@@ -2082,7 +2086,7 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                           )}
                         {taskTab === "work" && (
                           <PlanActions
-                            key={selected}
+                            key={`plan:${selected}`}
                             tid={selected}
                             turnId={selectedRecord.turn?.id}
                             connected={connected}
@@ -2622,8 +2626,10 @@ export function MonitorWorkbench({ logout }: { logout: () => void }) {
                     confirm(
                       "请先核对任务是否已执行。清除此本地提醒不会撤销或重发任务。确认已人工核查？",
                     )
-                  )
+                  ) {
+                    dismissInput(r.operationId);
                     clearOperation(r.operationId);
+                  }
                 }}
               >
                 已人工核查
@@ -2659,7 +2665,7 @@ function TaskComposer({
   run: (
     a: string,
     b: Record<string, unknown>,
-    options?: { attachments?: InputAttachments },
+    options?: { attachments?: InputAttachments; localFeedback?: boolean },
   ) => Promise<Receipt | null>;
   runSettings: (
     a: string,
@@ -2672,7 +2678,6 @@ function TaskComposer({
   navigateCommand: (name: string) => void;
 }) {
   const id = record.thread.id;
-  const delivery = useInputDelivery(id);
   const [images, setImages] = useImageDraft("thread:" + id);
   const [files, setFiles] = useFileDraft("thread:" + id);
   const [draft, setDraft] = useState(() => {
@@ -2723,14 +2728,46 @@ function TaskComposer({
         const saved = getInputAttachments(
           "samaya.failedDraft." + id + "." + detail.entry.operationId,
         );
-        if (!saved && !images.length && !files.length && !references.length)
+        if (
+          !draft.trim() &&
+          !images.length &&
+          !files.length &&
+          !references.length
+        ) {
           setDraft((current) => (current.trim() ? current : restored));
+          if (saved) {
+            setFiles(saved.files);
+            setImages(saved.images);
+            setReferences(saved.references);
+          }
+        }
         setFailed(failedDrafts());
       }
     };
     window.addEventListener("samaya:receipt-resolved", restore);
     return () => window.removeEventListener("samaya:receipt-resolved", restore);
-  }, [id, failedDrafts, images.length, files.length, references.length]);
+  }, [
+    id,
+    failedDrafts,
+    draft,
+    images.length,
+    files.length,
+    references.length,
+    setFiles,
+    setImages,
+  ]);
+  useEffect(() => {
+    // Transfer the submitted snapshot only after the pending draft has been saved.
+    const queued = (event: Event) => {
+      if ((event as CustomEvent).detail.threadId !== id) return;
+      setDraft("");
+      setImages([]);
+      setFiles([]);
+      setReferences([]);
+    };
+    window.addEventListener("samaya:input-queued", queued);
+    return () => window.removeEventListener("samaya:input-queued", queued);
+  }, [id, setImages, setFiles]);
   const active = record.turn?.status === "inProgress";
   const mode = usePlanMode({
     tid: id,
@@ -2814,10 +2851,14 @@ function TaskComposer({
         expectedTurnId: record.turn?.id || null,
         reconcileLatest: true,
       },
-      { attachments: { files, images, references } },
+      {
+        attachments: { files, images, references },
+        localFeedback: shell === null,
+      },
     );
     if (r) {
       rememberPrompt(record.thread.cwd, submitted);
+      if (shell === null) return;
       setFiles((current) => current.filter((file) => !files.includes(file)));
       setDraft((current) => (current === submitted ? "" : current));
       setReferences((current) =>
@@ -2978,36 +3019,58 @@ function TaskComposer({
       }))
       .filter((item) => item.text || item.attachments),
   ];
-  const pendingInput = pending
-    .filter(
-      (entry) =>
-        (entry.action === "send" || entry.action === "steer") &&
-        sessionStorage.getItem("samaya.pendingDraft." + entry.operationId) !==
-          null,
-    )
-    .at(-1);
-  const shownDelivery =
-    delivery &&
-    (delivery.state === "succeeded" ||
-      delivery.state === "failed" ||
-      delivery.state === "sending" ||
-      pending.some((entry) => entry.operationId === delivery.operationId))
-      ? delivery
-      : pendingInput && {
-          state:
-            pendingInput.uncertain || !pendingInput.accepted
-              ? ("uncertain" as const)
-              : ("pending" as const),
-          preview:
-            sessionStorage.getItem(
-              "samaya.pendingDraft." + pendingInput.operationId,
-            ) || "",
-          attachments: attachmentCount(
-            "samaya.pendingDraft." + pendingInput.operationId,
-          ),
-        };
+  useEffect(() => {
+    function review(event: Event) {
+      const { threadId, operationId, state } = (event as CustomEvent).detail;
+      if (threadId !== id) return;
+      if (state !== "failed") return inspectReceipts();
+      const key = "samaya.failedDraft." + id + "." + operationId;
+      const text = sessionStorage.getItem(key);
+      if (text === null) return;
+      const saved = getInputAttachments(key);
+      if (
+        (draft.trim() && draft !== text) ||
+        images.some((i) => !saved?.images.includes(i)) ||
+        files.some((f) => !saved?.files.includes(f)) ||
+        references.some((r) => !saved?.references.includes(r))
+      ) {
+        document
+          .querySelector<HTMLButtonElement>(".task-composer .recovery-trigger")
+          ?.click();
+        return;
+      }
+      setDraft(text);
+      if (saved) {
+        setImages(saved.images);
+        setFiles(saved.files);
+        setReferences(saved.references);
+      }
+      sessionStorage.removeItem(key);
+      forgetInputAttachments(key);
+      dismissInput(operationId);
+      setFailed(failedDrafts());
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLElement>(".task-composer .composer-editor")
+          ?.focus({ preventScroll: true }),
+      );
+    }
+    window.addEventListener("samaya:review-input", review);
+    return () => window.removeEventListener("samaya:review-input", review);
+  }, [
+    id,
+    draft,
+    images,
+    files,
+    references,
+    inspectReceipts,
+    failedDrafts,
+    setImages,
+    setFiles,
+  ]);
   function removeRecovered(item: RecoverableDraft) {
     sessionStorage.removeItem(item.key);
+    dismissInput(item.key.split(".").at(-1)!);
     forgetInputAttachments(item.key);
     setFailed(failedDrafts());
     if (recoverable.length === 1)
@@ -3036,33 +3099,6 @@ function TaskComposer({
       />
       {localError && <small role="alert">{localError}</small>}
       {!command && feedback}
-      {shownDelivery && shownDelivery.state !== "uncertain" && !rename && (
-        <div className="input-delivery" role="status">
-          <span>
-            {
-              {
-                sending: "发送中",
-                pending: "已提交，等待 Codex",
-                succeeded: "已交给 Codex",
-                failed: "发送失败",
-              }[shownDelivery.state]
-            }
-          </span>
-          {shownDelivery.state !== "succeeded" &&
-            shownDelivery.state !== "failed" && (
-              <>
-                {shownDelivery.preview && (
-                  <span className="input-delivery-preview" aria-hidden="true">
-                    {shownDelivery.preview}
-                  </span>
-                )}
-                {!!shownDelivery.attachments && (
-                  <small>{shownDelivery.attachments} 个附件</small>
-                )}
-              </>
-            )}
-        </div>
-      )}
       <ComposerInput
         draftControl={
           !rename &&

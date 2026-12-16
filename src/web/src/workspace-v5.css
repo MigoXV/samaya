@@ -590,30 +590,23 @@
   padding: 0;
   min-height: 0;
 }
-.input-delivery {
+.outgoing-message {
+  display: flow-root;
+  margin-top: 24px;
+}
+.outgoing-progress, .outgoing-problem {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  align-self: flex-end;
-  max-width: 100%;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--av-radius-md);
-  background: var(--surface);
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 18px;
-}
-.input-delivery-preview {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin: 24px 0 0;
+  min-height: 32px;
   color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
-.input-delivery small {
-  flex-shrink: 0;
-  color: var(--text-secondary);
+.outgoing-progress svg { animation: history-loading 0.85s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .outgoing-progress svg { animation: none; }
 }
 .task-heading .global-pending,
 .task-heading .workspace-exceptions {
@@ -957,32 +950,32 @@
   border-color: transparent;
 }
 
-/* Quiet scrollbars share the reading surface, including long output and drafts. */
-.task-detail :is(.detail-scroll, pre) {
+/* Code blocks retain their own subdued horizontal scrollbars. */
+.task-detail pre {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-secondary) 45%, transparent)
     transparent;
 }
-.task-detail :is(.detail-scroll, pre):hover {
+.task-detail pre:hover {
   scrollbar-color: color-mix(in srgb, var(--text-secondary) 65%, transparent)
     transparent;
 }
-.task-detail :is(.detail-scroll, pre)::-webkit-scrollbar {
+.task-detail pre::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-.task-detail :is(.detail-scroll, pre)::-webkit-scrollbar-track {
+.task-detail pre::-webkit-scrollbar-track {
   background: transparent;
 }
-.task-detail :is(.detail-scroll, pre)::-webkit-scrollbar-thumb {
+.task-detail pre::-webkit-scrollbar-thumb {
   border-radius: 6px;
   background: color-mix(in srgb, var(--text-secondary) 45%, transparent);
 }
-.task-detail :is(.detail-scroll, pre)::-webkit-scrollbar-thumb:hover {
+.task-detail pre::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text-secondary) 65%, transparent);
 }
 @media (forced-colors: active) {
-  .task-detail :is(.detail-scroll, pre) {
+  .task-detail pre {
     scrollbar-color: auto;
   }
 }
@@ -999,18 +992,49 @@
   padding-top: 4px;
   padding-bottom: 4px;
 }
-/* Explicit WebKit width keeps the track visible instead of an auto-hidden overlay.
-   Firefox retains its native thin, themed scrollbar. */
-@supports selector(::-webkit-scrollbar) {
-  .task-detail .detail-scroll,
-  .task-detail .detail-scroll:hover {
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-    padding-right: calc(var(--reading-gutter) - 6px);
+/* The sidebar and reader share opaque theme colors on a transparent track.
+   Leave forced-color scrollbars to the system. */
+@media not (forced-colors: active) {
+  :is(.nav-workspaces, .detail-scroll) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
   }
-}
-.task-detail .detail-scroll::-webkit-scrollbar-track {
-  background: color-mix(in srgb, var(--border) 35%, transparent);
+  @supports not selector(::-webkit-scrollbar) {
+    :is(.nav-workspaces, .detail-scroll):hover {
+      scrollbar-color: var(--scrollbar-thumb-hover) transparent;
+    }
+  }
+  @supports selector(::-webkit-scrollbar) {
+    :is(.nav-workspaces, .detail-scroll) {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+    .task-detail .detail-scroll {
+      padding-right: calc(var(--reading-gutter) - 6px);
+    }
+    :is(.nav-workspaces, .detail-scroll)::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+      background: transparent;
+    }
+    :is(.nav-workspaces, .detail-scroll)::-webkit-scrollbar-track,
+    :is(.nav-workspaces, .detail-scroll)::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    :is(.nav-workspaces, .detail-scroll)::-webkit-scrollbar-button {
+      display: none;
+    }
+    :is(.nav-workspaces, .detail-scroll)::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 6px;
+    }
+    .nav-workspaces::-webkit-scrollbar-thumb {
+      border-radius: 2px;
+    }
+    :is(.nav-workspaces, .detail-scroll)::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
+  }
 }
 
 /* Consecutive tool calls read as a continuous list, rather than stacked cards. */
@@ -1198,43 +1222,43 @@
   font-size: 12px;
   line-height: 18px;
 }
-:is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup) {
+:is(.overview-workspace-scroll, .settings-scroll, .composer-popup) {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-secondary) 45%, transparent)
     var(--scrollbar-track, color-mix(in srgb, var(--border) 35%, transparent));
 }
-:is(.nav-workspaces, .composer-popup) {
+.composer-popup {
   --scrollbar-track: transparent;
 }
 @supports selector(::-webkit-scrollbar) {
-  :is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup) {
+  :is(.overview-workspace-scroll, .settings-scroll, .composer-popup) {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
 }
-:is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar {
+:is(.overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-:is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar-track {
+:is(.overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar-track {
   background: var(--scrollbar-track, color-mix(in srgb, var(--border) 35%, transparent));
 }
-:is(.nav-workspaces, .composer-popup)::-webkit-scrollbar,
-:is(.nav-workspaces, .composer-popup)::-webkit-scrollbar-corner {
+.composer-popup::-webkit-scrollbar,
+.composer-popup::-webkit-scrollbar-corner {
   background: transparent;
 }
-:is(.nav-workspaces, .composer-popup)::-webkit-scrollbar-button {
+.composer-popup::-webkit-scrollbar-button {
   display: none;
 }
-:is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar-thumb {
+:is(.overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar-thumb {
   border-radius: 2px;
   background: color-mix(in srgb, var(--text-secondary) 45%, transparent);
 }
-:is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar-thumb:hover {
+:is(.overview-workspace-scroll, .settings-scroll, .composer-popup)::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text-secondary) 65%, transparent);
 }
 @media (forced-colors: active) {
-  :is(.nav-workspaces, .overview-workspace-scroll, .settings-scroll, .composer-popup) {
+  :is(.overview-workspace-scroll, .settings-scroll, .composer-popup) {
     scrollbar-color: auto;
   }
 }
@@ -1322,29 +1346,6 @@
 .markdown-code-block pre code {
   overflow-wrap: normal;
 }
-.mermaid-actions,
-.mermaid-view-switch {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.mermaid-view-switch button {
-  min-height: 32px;
-  padding: 0 8px;
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.mermaid-view-switch button[aria-pressed="true"] {
-  background: var(--selected);
-  color: var(--text-primary);
-}
-.markdown .mermaid-status {
-  margin: 0;
-  padding: 8px 16px;
-}
-
 
 .monitor-shell .nav-bottom {
   margin-top: auto;

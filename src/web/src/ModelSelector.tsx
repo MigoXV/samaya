@@ -32,6 +32,7 @@ const effortLabels: Record<string, string> = {
   medium: "标准",
   high: "深入",
   xhigh: "增强",
+  persistent: "持续",
   max: "极深",
   ultra: "极致",
 };
@@ -77,6 +78,7 @@ export function ModelSelector({
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [more, setMore] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -215,13 +217,19 @@ export function ModelSelector({
       [{ height: `${from}px` }, { height: `${to}px` }],
       { duration: 200, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" },
     );
-  }, [open, view]);
+  }, [open, view, more]);
   const current = settings?.current;
   const selected = settings?.models.find((m) => m.model === current?.model);
   const modelLabel =
     selected?.displayName || current?.model || model || "选择模型";
-  const options = selected?.effortOptions || [];
+  const supported = selected?.effortOptions || [];
+  const grouped = supported.some((o) => o.value === "persistent");
+  const extra = grouped
+    ? supported.filter((o) => o.value === "max" || o.value === "ultra")
+    : [];
+  const options = supported.filter((o) => !extra.includes(o));
   const effort = preview ?? current?.reasoningEffort ?? reasoningEffort ?? "";
+  const advanced = extra.some((o) => o.value === effort);
   const effortLabel =
     effortLabels[effort] ||
     options.find((o) => o.value === effort)?.label ||
@@ -320,6 +328,7 @@ export function ModelSelector({
         : command === "reasoning"
           ? current?.reasoningEffort
           : current?.serviceTier;
+    if (command === "model") setMore(false);
     if (old === value) {
       draftEffort.current = null;
       setPreview(null);
@@ -490,6 +499,7 @@ export function ModelSelector({
           aria-busy={updating}
           onClick={() => {
             returnFocus.current = trigger.current;
+            setMore(advanced);
             setOpen(!open);
             setView("reasoning");
           }}
@@ -535,27 +545,11 @@ export function ModelSelector({
                   </span>
                   <small>{modelLabel}</small>
                 </button>
-                <button
-                  type="button"
-                  className="reasoning-reset"
-                  aria-label="重置推理强度"
-                  title="恢复模型默认强度"
-                  disabled={
-                    locked ||
-                    !selected?.defaultEffort ||
-                    !options.some((o) => o.value === selected.defaultEffort) ||
-                    selected.defaultEffort === current?.reasoningEffort
-                  }
-                  onClick={() =>
-                    void choose("reasoning", selected!.defaultEffort!)
-                  }
-                >
-                  ↶
-                </button>
               </div>
               {options.length > 0 && (
                 <div
                   className="reasoning-slider"
+                  data-idle={index < 0}
                   style={
                     { "--effort-fraction": effortFraction } as CSSProperties
                   }
@@ -571,50 +565,104 @@ export function ModelSelector({
                       </span>
                     ))}
                   </div>
-                  <input
-                    type="range"
-                    aria-label="推理强度"
-                    aria-valuetext={effortLabel}
-                    min={0}
-                    max={Math.max(0, options.length - 1)}
-                    step={1}
-                    value={Math.max(0, index)}
-                    disabled={locked || options.length < 2 || index < 0}
-                    onChange={(e) => {
-                      const value = options[Number(e.target.value)].value;
-                      draftEffort.current = value;
-                      setPreview(value);
-                    }}
-                    onPointerUp={commit}
-                    onKeyUp={(e) => {
-                      if (
-                        [
-                          "ArrowRight",
-                          "ArrowLeft",
-                          "ArrowUp",
-                          "ArrowDown",
-                          "Home",
-                          "End",
-                          "PageUp",
-                          "PageDown",
-                        ].includes(e.key)
-                      )
-                        commit();
-                    }}
-                    onBlur={commit}
-                    onPointerCancel={() => {
-                      draftEffort.current = null;
-                      setPreview(null);
-                    }}
-                  />
+                  {index < 0 ? (
+                    <div className="effort-choices">
+                      {options.map((o) => (
+                        <button
+                          key={o.value}
+                          type="button"
+                          disabled={locked}
+                          title={o.label}
+                          onClick={() => void choose("reasoning", o.value)}
+                        >
+                          {effortLabels[o.value] || o.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <input
+                      type="range"
+                      aria-label="推理强度"
+                      aria-valuetext={effortLabel}
+                      min={0}
+                      max={Math.max(0, options.length - 1)}
+                      step={1}
+                      value={Math.max(0, index)}
+                      disabled={locked || options.length < 2}
+                      onChange={(e) => {
+                        const value = options[Number(e.target.value)].value;
+                        draftEffort.current = value;
+                        setPreview(value);
+                      }}
+                      onPointerUp={commit}
+                      onKeyUp={(e) => {
+                        if (
+                          [
+                            "ArrowRight",
+                            "ArrowLeft",
+                            "ArrowUp",
+                            "ArrowDown",
+                            "Home",
+                            "End",
+                            "PageUp",
+                            "PageDown",
+                          ].includes(e.key)
+                        )
+                          commit();
+                      }}
+                      onBlur={commit}
+                      onPointerCancel={() => {
+                        draftEffort.current = null;
+                        setPreview(null);
+                      }}
+                    />
+                  )}
                 </div>
+              )}
+              {effort === "persistent" && (
+                <small className="reasoning-hint">持续推进长时间任务</small>
+              )}
+              {!!extra.length && (
+                <>
+                  <button
+                    className="more-effort"
+                    type="button"
+                    aria-expanded={more}
+                    onClick={() => {
+                      previousPanelHeight.current =
+                        panel.current?.getBoundingClientRect().height ?? null;
+                      setMore(!more);
+                    }}
+                  >
+                    更多强度 <span aria-hidden="true">{more ? "⌃" : "⌄"}</span>
+                  </button>
+                  {more && (
+                    <div className="extra-effort">
+                      {extra.map((o) => (
+                        <button
+                          type="button"
+                          key={o.value}
+                          disabled={locked}
+                          aria-pressed={o.value === effort}
+                          onClick={() => void choose("reasoning", o.value)}
+                        >
+                          {o.value === "max" ? "Max" : "Ultra"} ·{" "}
+                          {effortLabels[o.value]}
+                        </button>
+                      ))}
+                      <small className="reasoning-hint">更快消耗用量额度</small>
+                    </div>
+                  )}
+                </>
               )}
               {!loading && selected && options.length === 0 && (
                 <p>此模型不支持调整推理强度。</p>
               )}
-              {!loading && selected && options.length > 0 && index < 0 && (
-                <p>当前强度不在支持档位中，请重置为模型默认值。</p>
-              )}
+              {!loading &&
+                selected &&
+                options.length > 0 &&
+                index < 0 &&
+                !advanced && <p>当前强度不可用，请选择其他档位。</p>}
               {!loading && !selected && settings && (
                 <p>当前模型不在可用目录中，请选择模型。</p>
               )}

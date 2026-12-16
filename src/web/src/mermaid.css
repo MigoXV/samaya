@@ -1,0 +1,140 @@
+.markdown-code-block.mermaid-preview {
+  background: transparent;
+}
+.mermaid-preview .code-block-toolbar {
+  padding: 0 0 4px;
+  line-height: 1.4;
+}
+.mermaid-actions,
+.mermaid-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mermaid-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  border-radius: var(--av-radius-sm);
+}
+.mermaid-actions button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+.mermaid-actions button[aria-pressed="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.mermaid-preview .mermaid-thumbnail {
+  display: block;
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  margin: 0 auto;
+  background: transparent;
+  cursor: zoom-in;
+}
+.mermaid-thumbnail img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.markdown .mermaid-status {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+@media (pointer: coarse) {
+  .mermaid-actions button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+.mermaid-viewer:modal {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(1440px, calc(100vw - 48px));
+  max-width: none;
+  height: 90dvh;
+  max-height: calc(100dvh - 32px);
+  padding: 16px;
+  border-color: var(--border);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.mermaid-viewer .dialog-header {
+  margin: 0 0 12px;
+  padding-left: 8px;
+}
+.mermaid-viewer .dialog-header h2 {
+  font-size: 16px;
+  font-weight: 500;
+}
+.mermaid-viewer .dialog-header button {
+  color: var(--text-secondary);
+}
+.mermaid-canvas {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.mermaid-canvas:active {
+  cursor: grabbing;
+}
+.mermaid-canvas img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  pointer-events: none;
+}
+.mermaid-zoom {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  padding-top: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.mermaid-zoom button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--text-primary);
+}
+.mermaid-zoom button:disabled {
+  opacity: 0.4;
+}
+.mermaid-zoom span {
+  min-width: 48px;
+  text-align: center;
+}
+@media (max-width: 640px) {
+  .mermaid-viewer:modal {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    padding: max(8px, env(safe-area-inset-top)) 8px
+      max(8px, env(safe-area-inset-bottom));
+  }
+  .mermaid-zoom button {
+    width: 44px;
+    height: 44px;
+  }
+}

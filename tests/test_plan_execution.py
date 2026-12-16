@@ -122,7 +122,8 @@ async def test_latest_plan_only_offers_a_completed_proposal_from_the_current_tur
             "latestTurnId": "current",
             "plan": None,
         }
-        runtime.sessions.turns.assert_awaited_once_with("t", limit=1, items_view="full")
+        runtime.sessions.turns.assert_awaited_once_with("t", limit=1)
+        runtime.sessions.items = AsyncMock(return_value={"data": [{"item": plan}], "nextCursor": None})
         turns[0]["status"] = "completed"
         assert await runtime.sessions.latest_plan("t") == {
             "latestTurnId": "current",

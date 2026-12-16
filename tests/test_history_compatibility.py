@@ -320,7 +320,7 @@ async def test_control_read_uses_only_latest_summary_and_never_full_history(quer
             "cursor": None,
             "limit": 1,
             "sortDirection": "desc",
-            "itemsView": "summary",
+            "itemsView": "notLoaded",
         }
         return {"data": [{"id": "latest", "status": "inProgress"}]}
 
@@ -341,3 +341,49 @@ async def test_control_read_does_not_hide_native_failures(queries):
     with pytest.raises(ConnectionError, match="offline"):
         await queries.read("t", latest_only=True)
     assert queries.connection.rpc.await_count == 2
+
+
+async def test_ten_thousand_items_coalesced_and_bounded(queries):
+    async def page(method, params):
+        assert method == "thread/items/list"
+        i = int(params["cursor"] or 0)
+        assert params["limit"] == 100
+        return {
+            "data": [{"item": {"id": str(j)}} for j in range(i, i + 100)],
+            "nextCursor": str(i + 100) if i < 9900 else None,
+        }
+
+    queries.connection.rpc.side_effect = page
+
+    async def read():
+        return [
+            entry["item"]["id"]
+            async for entries in queries.item_pages("t", "one")
+            for entry in entries
+        ]
+
+    a, b = await asyncio.gather(read(), read())
+    assert a == b == [str(j) for j in range(10000)]
+    assert queries.connection.rpc.await_count == 100
+    assert not queries.item_reads.values
+
+
+async def test_window_from_item_cursor_in_middle_of_ten_thousand(queries):
+    async def page(method, params):
+        assert method == "thread/items/list"
+        step = 1 if params["sortDirection"] == "asc" else -1
+        start = int(params["cursor"]["itemId"]) + step if params["cursor"] else 9999
+        ids = range(start, 10000 if step == 1 else -1, step)
+        return {
+            "data": [{"item": {"id": str(i)}} for i in ids[: params["limit"]]],
+            "nextCursor": "more" if len(ids) > params["limit"] else None,
+        }
+
+    queries.connection.rpc.side_effect = page
+    window = await queries.item_window("t", "one", "400", "around")
+    assert len(window["data"]) == 41 and window["data"][20]["item"]["id"] == "400"
+    assert queries.connection.rpc.await_count == 2
+    earlier = await queries.item_window("t", "one", "380", "earlier")
+    newer = await queries.item_window("t", "one", "420", "newer")
+    assert earlier["data"][-1]["item"]["id"] == "379"
+    assert newer["data"][0]["item"]["id"] == "421"

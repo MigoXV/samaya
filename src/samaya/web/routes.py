@@ -22,6 +22,32 @@ from .assets import accepts_gzip
 from .downloads import download_response
 
 
+def defer_command_output(page: dict) -> dict:
+    # Pages can be shared by concurrent full reads. Only replace entries in
+    # the reader's response, never the native objects or the cursor.
+    rows = []
+    for entry in page["data"]:
+        item = entry["item"]
+        if (
+            item.get("type") == "commandExecution"
+            and item.get("status") in {"completed", "failed", "interrupted"}
+            and item.get("id")
+            and item.get("source") != "userShell"
+            and isinstance(item.get("aggregatedOutput"), str)
+            and len(item["aggregatedOutput"]) > 4096
+        ):
+            entry = {
+                **entry,
+                "item": {
+                    **item,
+                    "aggregatedOutput": None,
+                    "samayaOutputDeferred": True,
+                },
+            }
+        rows.append(entry)
+    return {**page, "data": rows}
+
+
 class Operation(BaseModel):
     operationId: str = Field(min_length=16, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
     action: str = Field(max_length=30)
@@ -30,6 +56,10 @@ class Operation(BaseModel):
 
 class BrowserTitle(BaseModel):
     browserTitle: str = Field(max_length=80)
+
+
+class AsyncQuestionsSkip(BaseModel):
+    questionItemIds: list[str] = Field(min_length=1, max_length=10000)
 
 
 class AsyncQuestionSkip(BaseModel):
@@ -180,12 +210,11 @@ def register_routes(application: FastAPI, config: Settings) -> None:
         except PermissionError:
             raise HTTPException(403, "没有权限读取目录")
 
-    @application.get("/api/monitor")
-    async def monitor(request: Request):
-        # Projection already contains JSON-native values; avoid a second recursive
-        # FastAPI conversion of every record on the event-loop thread.
-        response = JSONResponse(
-            service().monitor.snapshot(), headers={"Vary": "Accept-Encoding"}
+    async def json_page(request: Request, data: dict):
+        # Native history can contain megabytes of tool output. Keep both JSON
+        # encoding and compression out of the connection's event loop.
+        response = await run_in_threadpool(
+            JSONResponse, data, headers={"Vary": "Accept-Encoding"}
         )
         if len(response.body) < 1024 or not accepts_gzip(
             request.headers.get("Accept-Encoding", "")
@@ -198,28 +227,66 @@ def register_routes(application: FastAPI, config: Settings) -> None:
             headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
         )
 
+    @application.get("/api/monitor")
+    async def monitor(request: Request):
+        return await json_page(request, service().monitor.snapshot())
+
     @application.get("/api/threads/{tid}/latest-plan")
     async def latest_plan(tid: str):
         return await service().sessions.latest_plan(tid)
 
     @application.get("/api/threads/{tid}/turns")
     async def turns(
-        tid: str, cursor: str | None = None, limit: int = Query(20, ge=1, le=100)
+        request: Request,
+        tid: str,
+        cursor: str | None = None,
+        limit: int = Query(20, ge=1, le=100),
     ):
         runtime = service()
         result = await runtime.sessions.turns(tid, cursor, limit)
         if cursor is None and result.get("historyAvailable") is not False:
             runtime.monitor.prioritize_unconfirmed(tid)
-        return result
+        return await json_page(request, result)
 
     @application.get("/api/threads/{tid}/turns/{turn_id}/items")
     async def turn_items(
+        request: Request,
         tid: str,
         turn_id: str,
         cursor: str | None = None,
         limit: int = Query(50, ge=1, le=100),
+        deferOutput: bool = False,
     ):
-        return await service().sessions.items(tid, turn_id, cursor, limit)
+        page = await service().sessions.items(tid, turn_id, cursor, limit)
+        return await json_page(
+            request, defer_command_output(page) if deferOutput else page
+        )
+
+    @application.get("/api/threads/{tid}/turns/{turn_id}/command-output")
+    async def command_output(
+        request: Request,
+        tid: str,
+        turn_id: str,
+        itemId: str = Query(min_length=1, max_length=1024),
+    ):
+        return await json_page(
+            request, await service().sessions.command_output(tid, turn_id, itemId)
+        )
+
+    @application.get("/api/threads/{tid}/turns/{turn_id}/item-window")
+    async def turn_item_window(
+        request: Request,
+        tid: str,
+        turn_id: str,
+        anchor: str = Query(min_length=1, max_length=1024),
+        direction: str = Query("around", pattern="^(around|earlier|newer)$"),
+    ):
+        return await json_page(
+            request,
+            defer_command_output(
+                await service().sessions.item_window(tid, turn_id, anchor, direction)
+            ),
+        )
 
     @application.get("/api/threads/{tid}/turns/{turn_id}/summary")
     async def turn_summary(tid: str, turn_id: str):
@@ -255,6 +322,14 @@ def register_routes(application: FastAPI, config: Settings) -> None:
     @application.get("/api/threads/{tid}/async-questions")
     async def async_questions(tid: str):
         return await service().async_questions.snapshot(tid)
+
+    @application.post("/api/threads/{tid}/async-questions/skip-all")
+    async def skip_all_async_questions(tid: str, body: AsyncQuestionsSkip):
+        runtime = service()
+        skipped = await runtime.async_questions.skip_all(tid, body.questionItemIds)
+        if skipped:
+            await runtime.notify_questions(tid)
+        return {"skipped": skipped}
 
     @application.post("/api/threads/{tid}/async-questions/skip")
     async def skip_async_question(tid: str, body: AsyncQuestionSkip):

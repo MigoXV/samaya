@@ -49,6 +49,7 @@ export type PendingOperation = {
   accepted?: boolean;
   uncertain?: boolean;
   asyncQuestionItemId?: string;
+  attachmentCount?: number;
 };
 
 export function operationScope(body: Record<string, unknown>) {
@@ -101,7 +102,7 @@ export function acceptOperationReceipt(receipt: Receipt): boolean {
   );
   if (!entry) return false;
   if (entry.threadId && !entry.asyncQuestionItemId)
-    updateInputDelivery(entry.threadId, receipt.operationId, receipt.state);
+    updateInputDelivery(entry.threadId, receipt);
   if (receipt.state === "uncertain") {
     if (
       !entry.uncertain &&
@@ -188,6 +189,8 @@ async function performOperation(
       threadId: body.threadId as string | undefined,
       scope,
       asyncQuestionItemId: question?.questionItemId,
+      attachmentCount:
+        attachments && attachments.images.length + attachments.files.length,
     };
     const inputThread =
       !question && (action === "send" || action === "steer")
@@ -199,10 +202,15 @@ async function performOperation(
     );
     const draftKey = "samaya.pendingDraft." + operationId;
     if (inputThread) {
-      sessionStorage.setItem(
-        draftKey,
-        typeof body.text === "string" ? body.text : "",
-      );
+      try {
+        sessionStorage.setItem(
+          draftKey,
+          typeof body.text === "string" ? body.text : "",
+        );
+      } catch (error) {
+        clearOperation(operationId);
+        throw error;
+      }
       beginInputDelivery(inputThread, operationId, body, attachments);
     }
     window.dispatchEvent(new Event("samaya:receipts"));
@@ -227,7 +235,10 @@ async function performOperation(
               AbortSignal.timeout(30000),
             ]),
           });
-          return await Promise.race([confirmed, post]);
+          const result = await Promise.race([confirmed, post]);
+          if (result.operationId && result.operationId !== operationId)
+            throw new Error("操作回执编号不匹配");
+          return result.operationId ? result : { ...result, operationId };
         } finally {
           // A terminal SSE receipt already settles the write. Release the
           // browser lock even while the redundant HTTP response is in flight.
@@ -280,7 +291,7 @@ async function performOperation(
         }
         onAccepted?.();
         if (inputThread) {
-          updateInputDelivery(inputThread, operationId, "pending");
+          updateInputDelivery(inputThread, receipt);
           return receipt;
         }
       }
@@ -318,10 +329,12 @@ async function performOperation(
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
         if (inputThread) {
-          updateInputDelivery(inputThread, operationId, "failed");
-          sessionStorage.removeItem(draftKey);
-        }
-        clearOperation(operationId);
+          acceptOperationReceipt({
+            operationId,
+            state: "failed",
+            result: { message: error.message },
+          });
+        } else clearOperation(operationId);
         throw error;
       }
       if (inputThread || question)

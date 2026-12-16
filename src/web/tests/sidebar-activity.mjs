@@ -166,7 +166,7 @@ try {
     "page",
   );
   const brand = page.getByRole("button", { name: "Samaya · 任务总览" });
-  const logo = brand.locator("img");
+  const logo = brand.locator(".monitor-brand-mark");
   await logo.hover();
   await expect(brand).toHaveCSS("cursor", "pointer");
   await expect(brand).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -241,6 +241,7 @@ try {
     .poll(() => calls.find((call) => call.action === "send")?.body.text)
     .toBe("手机第一行\n手机第二行");
   await expect(input).toHaveText("");
+  await mobile.unrouteAll({ behavior: "wait" });
   console.log("Sidebar, instance title, and mobile composer checks passed");
 } finally {
   await browser.close();

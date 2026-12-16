@@ -102,20 +102,20 @@ const input = page.getByRole("textbox", { name: "补充当前任务" });
 await input.fill("$tr");
 await expect(page.getByRole("option", { name: /\$train/ })).toBeVisible();
 await input.press("Enter");
-await expect(input).toHaveValue("$train ");
+await expect(input).toHaveJSProperty("value", "$train ");
 expect(calls).toHaveLength(0);
 await input.press("Shift+Enter");
 await input.press("a");
-await expect(input).toHaveValue("$train \na");
+await expect(input).toHaveJSProperty("value", "$train \na");
 await input.press("Enter");
 await expect.poll(() => calls.length).toBe(1);
 expect(calls[0].action).toBe("send");
 expect(calls[0].body.references[0].path).toBe(refs[0].path);
-await expect(input).toHaveValue("");
+await expect(input).toHaveJSProperty("value", "");
 await input.fill("$");
 await input.press("ArrowDown");
 await input.press("Tab");
-await expect(input).toHaveValue("$sample-app ");
+await expect(input).toHaveJSProperty("value", "$sample-app ");
 await page.locator(".composer-references summary").click();
 await page.getByRole("button", { name: "移除 示例应用" }).click();
 await expect(page.locator(".composer-references")).toHaveCount(0);
@@ -124,7 +124,7 @@ await input.press("Enter");
 await expect(page.getByRole("listbox", { name: "技能与应用" })).toBeVisible();
 await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(1);
 await input.press("Escape");
-await expect(input).toHaveValue("");
+await expect(input).toHaveJSProperty("value", "");
 await input.fill("/ren");
 await input.press("Enter");
 const renameInput = page.getByRole("textbox", {
@@ -139,19 +139,19 @@ await renameInput.press("Enter");
 await expect.poll(() => calls.length).toBe(2);
 expect(calls[1].body.command).toBe("rename");
 expect(calls[1].body.args.value).toBe("新的任务名");
-await expect(input).toHaveValue("");
+await expect(input).toHaveJSProperty("value", "");
 await input.fill("/us");
 await input.press("Enter");
-await expect(page.getByRole("dialog").locator(".command-result")).toContainText(
-  "goal",
-);
-await page.getByRole("dialog").press("Escape");
-await expect(input).toHaveValue("");
+await expect(page).toHaveURL(/\/settings\/usage\?thread=demo-10$/);
+await expect(page.getByRole("dialog")).toHaveCount(0);
+await page.getByRole("button", { name: "返回" }).click();
+await expect(page).toHaveURL(/\/\?thread=demo-10$/);
+await expect(input).toHaveJSProperty("value", "");
 await input.fill("/ren");
 await input.press("Enter");
 await expect(renameInput).toBeVisible();
 await renameInput.press("Escape");
-await expect(input).toHaveValue("");
+await expect(input).toHaveJSProperty("value", "");
 await input.fill("/unknown");
 await input.press("Enter");
 await expect(
@@ -162,8 +162,11 @@ await page.getByRole("button", { name: "按普通文本发送" }).click();
 await input.press("Enter");
 await expect.poll(() => calls.length).toBe(3);
 expect(calls[2].body.text).toBe("/unknown");
-expect(calls[2].action).toBe("steer");
-await expect(input).toHaveValue("");
+// The server selects start or steer after reconciling the latest turn.
+expect(calls[2].action).toBe("send");
+expect(calls[2].body.reconcileLatest).toBe(true);
+expect(calls[2].body.expectedTurnId).toBe("new-turn");
+await expect(input).toHaveJSProperty("value", "");
 await input.fill("中文输入");
 await input.dispatchEvent("keydown", {
   key: "Enter",
@@ -174,7 +177,7 @@ expect(calls).toHaveLength(3);
 await page.getByRole("button", { name: "改动与产物", exact: true }).click();
 await expect(page.getByRole("region", { name: "改动与结果" })).toBeVisible();
 await page.getByRole("button", { name: "对话", exact: true }).click();
-await expect(input).toHaveValue("中文输入");
+await expect(input).toHaveJSProperty("value", "中文输入");
 // Live monitoring must survive compact navigation and closed sidebar.
 state.records[10].terminals = [
   { processId: "background", command: "sleep", cwd: "/demo/Laya" },

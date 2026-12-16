@@ -11,7 +11,12 @@ def model_options(rows: list[dict], current_model: str | None) -> list[dict]:
             "displayName": m.get("displayName") or m["model"],
             "isDefault": bool(m.get("isDefault")),
             "effortOptions": [
-                {"value": e["reasoningEffort"], "label": e["description"]}
+                {
+                    "value": e["reasoningEffort"],
+                    "label": "持续"
+                    if e["reasoningEffort"] == "persistent"
+                    else e["description"],
+                }
                 for e in m.get("supportedReasoningEfforts") or []
             ],
             "defaultEffort": m.get("defaultReasoningEffort"),

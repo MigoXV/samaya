@@ -231,7 +231,7 @@ class SessionActions:
                 if strict:
                     return await self.queries.idle(tid)
                 if action == "steer":
-                    return (await self.queries.read(tid))["thread"]
+                    return (await self.queries.read(tid, latest_only=True))["thread"]
                 return (await self.queries.read(tid, latest_only=True))["thread"]
 
             if action == "send":
@@ -292,7 +292,7 @@ class SessionActions:
                 self.titles.enqueue(thread, b.get("text") or "")
             return result
         if action == "interrupt":
-            thread = (await self.queries.read(tid))["thread"]
+            thread = (await self.queries.read(tid, latest_only=True))["thread"]
             current = active_turn(thread)
             if not current or current["id"] != b["turnId"]:
                 raise ValueError("当前轮次已变化或已结束；没有中断其他轮次")
@@ -303,7 +303,7 @@ class SessionActions:
             cwd = str(self.config.directory(b["cwd"]))
             await self.queries.idle(tid)
             await self.queries.join(tid)
-            before = (await self.queries.read(tid))["thread"]
+            before = (await self.queries.read(tid, latest_only=True))["thread"]
             if before["cwd"] != b["expectedCwd"]:
                 raise ValueError("工作目录已被其他客户端改变，请刷新")
             await self.connection.rpc(

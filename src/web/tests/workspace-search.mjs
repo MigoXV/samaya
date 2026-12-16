@@ -25,7 +25,7 @@ try {
           .querySelector("button > span")
           .getBoundingClientRect();
         const create = node
-          .querySelector(".nav-workspace-create")
+          .querySelector(".nav-workspace-manage")
           .getBoundingClientRect();
         return { x: title.x, right: create.right };
       }),

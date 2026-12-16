@@ -29,6 +29,9 @@
   line-height: 24px;
   font-size: 16px;
   min-height: 48px;
+  /* Intrinsic contenteditable sizing keeps the reader stable during edits. */
+  height: auto;
+  overflow-y: auto;
   max-height: min(168px, 33dvh);
   flex: none;
   padding: 0 8px 0 0;
@@ -169,15 +172,49 @@
   bottom: calc(100% + 8px);
   background: var(--surface);
   border: 1px solid var(--border);
-  padding: 8px;
-  min-width: 140px;
-  border-radius: 8px;
+  padding: 6px;
+  width: min(184px, 72vw);
+  max-height: min(260px, 48dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-tertiary) transparent;
+  border-radius: 12px;
   z-index: 42;
 }
-.composer-add button {
-  display: block;
+.composer-input .composer-add button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
   text-align: left;
+}
+.composer-add hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 8px;
+}
+.composer-add button svg,
+.composer-add button span {
+  color: var(--text-secondary);
+}
+.composer-add button span {
+  margin-left: auto;
+  font-size: 13px;
+}
+.composer-input .composer-add button:is(:hover, :focus-visible):enabled,
+.composer-add[open] summary {
+  background: var(--hover);
+}
+@media (pointer: coarse) {
+  .composer-input .composer-add button {
+    min-height: 42px;
+  }
 }
 .composer-input .composer-actions {
   display: flex;

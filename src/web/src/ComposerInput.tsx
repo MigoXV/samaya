@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Upload, Blocks, LayoutGrid, Terminal, RefreshCw } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type {
   ClipboardEvent,
   Dispatch,
@@ -297,35 +298,6 @@ export function ComposerInput({
       }
     }
   }
-  useLayoutEffect(() => {
-    const el = input.current;
-    const resize = () => {
-      if (!el) return;
-      el.style.height = "0px";
-      const style = getComputedStyle(el);
-      const limit =
-        Number.parseFloat(style.maxHeight) ||
-        Math.min(168, window.innerHeight * 0.33);
-      const lineHeight = Number.parseFloat(style.lineHeight);
-      el.style.height =
-        Math.min(
-          limit,
-          Math.max(
-            Number.parseFloat(style.minHeight) || lineHeight,
-            el.scrollHeight,
-          ),
-        ) + "px";
-      el.style.overflowY = el.scrollHeight > limit ? "auto" : "hidden";
-    };
-    resize();
-    window.addEventListener("resize", resize);
-    const observer = new ResizeObserver(resize);
-    if (el?.parentElement) observer.observe(el.parentElement);
-    return () => {
-      window.removeEventListener("resize", resize);
-      observer.disconnect();
-    };
-  }, [value]);
   const trigger =
     textOnly ||
     shellInput(value) !== null ||
@@ -896,7 +868,37 @@ export function ComposerInput({
           }}
         />
         <div className="composer-toolbar">
-          <details className="composer-add" ref={addMenu} hidden={textOnly}>
+          <details
+            className="composer-add"
+            ref={addMenu}
+            hidden={textOnly}
+            onKeyDown={(e) => {
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key))
+                return;
+              e.preventDefault();
+              const el = e.currentTarget;
+              el.open = true;
+              const buttons = [
+                ...el.querySelectorAll<HTMLButtonElement>("button:enabled"),
+              ];
+              const at = buttons.indexOf(
+                document.activeElement as HTMLButtonElement,
+              );
+              const down = e.key === "ArrowDown";
+              const index =
+                e.key === "Home"
+                  ? 0
+                  : e.key === "End"
+                    ? buttons.length - 1
+                    : at < 0
+                      ? down
+                        ? 0
+                        : buttons.length - 1
+                      : (at + (down ? 1 : -1) + buttons.length) %
+                        buttons.length;
+              buttons[index]?.focus();
+            }}
+          >
             <summary aria-label="添加上下文">
               <img src="/figma/plus.svg" alt="" />
             </summary>
@@ -911,26 +913,32 @@ export function ComposerInput({
                   imagePicker.current?.click();
                 }}
               >
+                <Upload size={16} aria-hidden="true" />
                 上传文件
               </button>
-              {[
-                ["skills", "技能 $"],
-                ["apps", "应用 $"],
-                ["commands", "命令 /"],
-              ].map(([key, label]) => (
+              <hr />
+              {(
+                [
+                  ["skills", "技能", "$", Blocks],
+                  ["apps", "应用", "$", LayoutGrid],
+                  ["commands", "命令", "/", Terminal],
+                ] as const
+              ).map(([key, label, hint, Icon]) => (
                 <button
                   type="button"
                   key={key}
                   onClick={(e) => {
-                    setManual(key as "skills" | "apps" | "commands");
+                    setManual(key);
                     setSelected(null);
                     e.currentTarget.closest("details")?.removeAttribute("open");
                     input.current?.focus();
                   }}
                 >
-                  {label}
+                  <Icon size={16} aria-hidden="true" />
+                  {label} <span>{hint}</span>
                 </button>
               ))}
+              <hr />
               <button
                 type="button"
                 onClick={() => {
@@ -939,6 +947,7 @@ export function ComposerInput({
                   input.current?.focus();
                 }}
               >
+                <RefreshCw size={16} aria-hidden="true" />
                 刷新目录
               </button>
             </div>

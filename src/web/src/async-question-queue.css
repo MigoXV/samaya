@@ -1,10 +1,21 @@
 .async-question-queue {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   width: 100%;
   max-width: var(--composer-width, 720px);
   margin: 0 auto 8px;
   min-width: 0;
 }
 
+.monitor-shell .async-question-clear {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
 .monitor-shell .async-question-toggle {
   min-height: 32px;
   padding: 3px 8px;

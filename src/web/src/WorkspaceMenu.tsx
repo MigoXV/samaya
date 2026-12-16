@@ -1,14 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Ellipsis, EyeOff, Settings2 } from "lucide-react";
+import { Ellipsis, EyeOff, Settings2, SquarePen } from "lucide-react";
 import type { WorkspaceVisibility } from "./workspace-visibility";
 
 export function WorkspaceMenu({
   cwd,
+  create,
+  connected,
   manage,
   visibility,
 }: {
   cwd: string;
+  create?: (cwd: string) => void;
+  connected?: boolean;
   manage: (cwd: string) => void;
   visibility: WorkspaceVisibility;
 }) {
@@ -34,7 +38,7 @@ export function WorkspaceMenu({
     const box = menu.current.getBoundingClientRect();
     menu.current.style.left = `${Math.max(8, Math.min(point.x, innerWidth - box.width - 8))}px`;
     menu.current.style.top = `${Math.max(8, Math.min(point.y, innerHeight - box.height - 8))}px`;
-    menu.current.querySelector<HTMLButtonElement>("button")?.focus();
+    menu.current.querySelector<HTMLButtonElement>("button:enabled")?.focus();
   }, [point]);
   useEffect(() => {
     if (!point) return;
@@ -79,7 +83,11 @@ export function WorkspaceMenu({
             aria-label={`${name} 工作区操作`}
             style={{ left: point.x, top: point.y }}
             onKeyDown={(e) => {
-              const buttons = [...e.currentTarget.querySelectorAll("button")];
+              const buttons = [
+                ...e.currentTarget.querySelectorAll<HTMLButtonElement>(
+                  "button:enabled",
+                ),
+              ];
               if (e.key === "Escape") {
                 setPoint(null);
                 anchor.current?.focus();
@@ -98,6 +106,20 @@ export function WorkspaceMenu({
               }
             }}
           >
+            {create && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!connected}
+                onClick={() => {
+                  setPoint(null);
+                  create(cwd);
+                }}
+              >
+                <SquarePen size={16} aria-hidden="true" />
+                新建会话
+              </button>
+            )}
             <button
               role="menuitem"
               onClick={() => {

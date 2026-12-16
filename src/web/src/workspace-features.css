@@ -162,12 +162,6 @@
   white-space: nowrap;
   font-size: 11px;
 }
-.nav-workspace-heading .nav-workspace-create {
-  flex: 0 0 28px;
-  width: 28px;
-  padding: 4px;
-  justify-content: center;
-}
 .nav-workspace-threads {
   display: grid;
   gap: 2px;
@@ -358,6 +352,7 @@
   overflow-wrap: anywhere;
 }
 .nav-workspace-heading .nav-workspace-manage { display: flex; flex: 0 0 28px; width: 28px; height: 28px; padding: 4px; align-items: center; justify-content: center; opacity: 0; }
+.nav-workspace-heading .nav-workspace-manage[aria-expanded="true"],
 .nav-workspace-heading:is(:hover, :focus-within) .nav-workspace-manage { opacity: 1; }
 .workspace-management-path { overflow-wrap: anywhere; color: var(--text-secondary); }
 @media (hover: none), (max-width: 760px) { .monitor-nav .nav-workspace-heading .nav-workspace-manage { opacity: 1; } }

@@ -55,6 +55,9 @@ try {
       theme,
     );
     await expect(diagrams).toHaveCount(2);
+    await expect(
+      media.locator('.mermaid-thumbnail[aria-busy="false"]'),
+    ).toHaveCount(2);
     await expect
       .poll(() =>
         diagrams.evaluateAll((images) =>
