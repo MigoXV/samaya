@@ -76,37 +76,8 @@ function ActivityGroup({
   const actionName =
     typeof context?.actionName === "string" ? context.actionName.trim() : "";
   const hints = activityHints(activity);
+  const hint = hints[0];
   const failures = activity.items.filter(itemFailed).length;
-  const hintList = (expanded: boolean) =>
-    !!hints.length && (
-      <div className="work-activity-hints">
-        {(expanded ? hints.slice(0, 20) : hints.slice(0, 3)).map((hint, i) =>
-          hint.href ? (
-            <a key={i} href={hint.href} title={hint.href}>
-              {hint.label}
-            </a>
-          ) : (
-            <span key={i} title={hint.label}>
-              {hint.label}
-            </span>
-          ),
-        )}
-        {expanded && hints.length > 20 && (
-          <span>其余 {hints.length - 20} 项见下方明细</span>
-        )}
-        {!expanded && hints.length > 3 && (
-          <button
-            onClick={() => {
-              preserveMessagePosition(ref.current);
-              onInspect();
-              setOpen(true);
-            }}
-          >
-            再看 {hints.length - 3} 项
-          </button>
-        )}
-      </div>
-    );
   return (
     <div className="work-activity-row">
       <details
@@ -135,17 +106,36 @@ function ActivityGroup({
           >
             {actionName || activity.label}
           </span>
+          {hint && !actionName && (
+            <span className="work-tool-hint" title={hint.label}>
+              {hint.label}
+            </span>
+          )}
           <span className="work-activity-count">
             {activity.items.length} 次{failures ? ` · ${failures} 项异常` : ""}
           </span>
           <ChevronRight size={14} aria-hidden="true" />
         </summary>
-        {open && hintList(true)}
+
+        {open && !!hints.length && (
+          <div className="work-activity-hints">
+            {hints.slice(0, 20).map((entry, i) =>
+              entry.href ? (
+                <a key={i} href={entry.href}>
+                  {entry.label}
+                </a>
+              ) : (
+                <span key={i} title={entry.label}>
+                  {entry.label}
+                </span>
+              ),
+            )}
+          </div>
+        )}
         <div className="work-activity-details">
           {open && windowHistory(activity.items, (item) => item.id, renderItem)}
         </div>
       </details>
-      {!open && hintList(false)}
     </div>
   );
 }
@@ -230,6 +220,50 @@ function WorkDuration({
 function isActivity(row: Activity | Item): row is Activity {
   return Array.isArray(row.items) && typeof row.kind === "string";
 }
+function ToolRun({
+  groups,
+  scope,
+  renderGroup,
+}: {
+  groups: Activity[];
+  scope: string;
+  renderGroup: (group: Activity) => ReactNode;
+}) {
+  const items = groups.flatMap((group) => group.items);
+  const [open, setOpen] = useDisclosure(
+    "samaya.tools." + scope + ":" + items[0].id,
+    disclosureAnchors(items).map(
+      (item) => "samaya.tools." + scope + ":" + item.id,
+    ),
+  );
+  const ref = useRef<HTMLButtonElement>(null);
+  const failures = items.filter(itemFailed).length;
+  return (
+    <div className="work-tools">
+      <button
+        type="button"
+        ref={ref}
+        className="work-tools-toggle"
+        aria-expanded={open}
+        onClick={() => {
+          preserveMessagePosition(ref.current);
+          setOpen(!open);
+        }}
+      >
+        <ChevronRight size={14} aria-hidden="true" />
+        {items.length} 次工具调用
+        {failures > 0 && <span>· {failures} 项异常</span>}
+      </button>
+      {open && (
+        <div className="work-tools-list">
+          {windowHistory(groups, (group) => group.items[0].id, renderGroup)}
+        </div>
+      )}
+    </div>
+  );
+}
+const rowKey = (row: Activity[] | Item) =>
+  Array.isArray(row) ? row[0].items[0].id : row.id;
 export function WorkProcess({
   tid,
   turn,
@@ -260,23 +294,50 @@ export function WorkProcess({
   const ref = useRef<HTMLElement>(null);
   const detailsId = useId();
   const running = active && state === "running" && turn.status === "inProgress";
-  const rows = groupActivities(items);
+  const rows: (Activity[] | Item)[] = [];
+  const activities = groupActivities(items);
+  for (const row of activities) {
+    const previous = rows.at(-1);
+    if (!isActivity(row)) rows.push(row);
+    else if (Array.isArray(previous)) previous.push(row);
+    else rows.push([row]);
+  }
   const compactions = items.filter((i) => i.type === "contextCompaction");
-  const tools = items.filter(
-    (i) => i.type !== "agentMessage" && i.type !== "contextCompaction",
-  );
-  const failures = tools.filter(itemFailed).length;
   const latestComment = [...items]
     .reverse()
     .find((i) => i.type === "agentMessage");
-  const activeActivity = [...rows]
+  const activeActivity = [...activities]
     .reverse()
     .find(
       (row) =>
         isActivity(row) && row.items.some((i) => i.status === "inProgress"),
     );
-  const latestActivity = activeActivity || [...rows].reverse().find(isActivity);
+  const latestActivity =
+    activeActivity || [...activities].reverse().find(isActivity);
   const terminal = turn.status !== "inProgress" || !active;
+  const visibleRows = open
+    ? rows
+    : rows.filter(
+        (row) =>
+          !terminal &&
+          !hasFinal &&
+          !compacting &&
+          (Array.isArray(row)
+            ? row.some((group) => group === latestActivity)
+            : row.id === latestComment?.id),
+      );
+  const failures = open
+    ? 0
+    : rows.reduce((total, row) => {
+        if (!Array.isArray(row) || visibleRows.includes(row)) return total;
+        return (
+          total +
+          row.reduce(
+            (count, group) => count + group.items.filter(itemFailed).length,
+            0,
+          )
+        );
+      }, 0);
   const stateLabel =
     turn.status === "failed"
       ? "本轮失败"
@@ -365,9 +426,6 @@ export function WorkProcess({
               整理上下文 {compactions.length} 次
             </span>
           )}
-          {!!tools.length && open && (
-            <span className="work-count">{tools.length} 次活动</span>
-          )}
           {!!items.length && <ChevronRight size={14} aria-hidden="true" />}
         </button>
         {!!failures && (
@@ -378,28 +436,22 @@ export function WorkProcess({
         </span>
       </div>
       <div id={detailsId} className="work-process-details" data-expanded={open}>
-        {windowHistory(
-          open
-            ? rows
-            : rows.filter(
-                (row) =>
-                  !terminal &&
-                  !hasFinal &&
-                  !compacting &&
-                  (isActivity(row)
-                    ? row === latestActivity
-                    : row.id === latestComment?.id),
-              ),
-          (row) => (isActivity(row) ? row.items[0].id : row.id),
-          (row) => {
-            const key = isActivity(row) ? row.items[0].id : row.id;
-            return (
-              <div key={key} className="work-process-row">
-                {body(row)}
-              </div>
-            );
-          },
-        )}
+        {windowHistory(visibleRows, rowKey, (row) => {
+          const key = rowKey(row);
+          return (
+            <div key={key} className="work-process-row">
+              {Array.isArray(row) ? (
+                <ToolRun
+                  groups={row}
+                  scope={tid + ":" + turn.id}
+                  renderGroup={body}
+                />
+              ) : (
+                body(row)
+              )}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

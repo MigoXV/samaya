@@ -15,7 +15,7 @@ const results = [];
 for (const theme of ["vallum", "abyssus"]) {
   await p.evaluate((value) => window.samayaTheme.setPreference(value), theme);
   await p.locator(".task-open").first().click();
-  await p.locator(".monitor-nav-items button").first().hover();
+  await p.locator(".monitor-brand").first().hover();
   await p.locator(".message.user .prose").waitFor();
   const axe = await new AxeBuilder({ page: p }).analyze();
   const idleBorder = await p
@@ -46,7 +46,7 @@ for (const theme of ["vallum", "abyssus"]) {
         ".task-live-status",
         ".task-reading-heading h1",
         ".history-view .work-disclosure",
-        ".history-view .work-activity > summary",
+        ".history-view .work-tools-toggle",
         ".message.user .prose",
         ".model-effort",
       ].map((sel) => {

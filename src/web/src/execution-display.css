@@ -19,7 +19,9 @@
 }
 /* Fill above a short latest page while preceding turns load. Keep this
    outside .history-view so it never counts towards pagination's budget. */
-.reading-content:has(.history-pagination[data-history-before="true"]):has(.history-view[data-conversation="true"]) {
+.reading-content:has(.history-pagination[data-history-before="true"]):has(
+    .history-view[data-conversation="true"]
+  ) {
   min-height: 100%;
   align-content: end;
 }
@@ -35,8 +37,28 @@
   color: inherit;
   font-size: inherit;
 }
+/* Use the existing gap above the composer without shifting the reader. */
+.history-progress {
+  position: absolute;
+  bottom: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2;
+  color: var(--text-secondary);
+  opacity: 0.72;
+}
+.history-progress[data-pending="false"] {
+  opacity: 0;
+  transition: opacity 100ms ease-out 70ms;
+}
 .history-loading-icon {
-  display: inline-block;
+  display: block;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
   animation: history-loading 0.8s linear infinite;
 }
 .history-local-loading {
@@ -49,6 +71,9 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .history-progress[data-pending] {
+    transition: none;
+  }
   .history-loading-icon {
     animation: none;
   }
@@ -119,14 +144,57 @@
   margin-top: 8px;
 }
 .work-process-row > [data-item-id] > .message {
-  margin-top: 8px;
-  margin-bottom: 8px;
+  margin-top: 6px;
+  margin-bottom: 6px;
 }
 .work-process .agent-reply .markdown {
   color: var(--text-primary);
 }
-.work-activity-row {
-  margin: 8px 0;
+.work-tools {
+  margin: 6px 0;
+}
+.task-detail .work-tools-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  min-height: 24px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+.task-detail .work-tools-toggle:hover {
+  color: var(--text-primary);
+}
+.work-tools-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.work-tools-toggle span,
+.work-tool-hint {
+  color: var(--text-tertiary);
+}
+.work-tools-list {
+  margin: 6px 0 12px 5px;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
+}
+.work-tool-hint,
+.work-activity-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-tool-hint {
+  flex: 1 1 0;
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .work-tool-hint {
+    display: none;
+  }
 }
 .task-detail .history-view .work-activity > summary {
   display: flex;
@@ -172,7 +240,7 @@
   gap: 4px 8px;
   padding-left: 24px;
 }
-.work-activity-hints > :is(a, span, button) {
+.work-activity-hints > :is(a, span) {
   max-width: min(100%, 240px);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -185,13 +253,7 @@
   font-size: 12px;
   line-height: 20px;
 }
-.task-detail .work-activity-hints > button {
-  min-height: 24px;
-  background: transparent;
-  font-size: 12px;
-  line-height: 20px;
-}
-.work-activity-hints > :is(a, button):hover {
+.work-activity-hints > a:hover {
   color: var(--text-primary);
 }
 .conversation-time {

@@ -245,11 +245,17 @@ async function open(page) {
   );
   await open(page);
   await expect.poll(() => requested).toBe(true);
+  await expect(page.locator(".reading-surface > .history-progress")).toHaveCSS(
+    "height",
+    "10px",
+  );
+  await expect(page.locator(".history-progress")).toHaveText("正在加载对话");
   await returnToOverview(page);
   await page.locator('[data-task-id="demo-3"].overview-task').click();
   release();
   await expect(page.locator('[data-turn-id="turn-3"]')).toHaveCount(1);
   await expect(page.locator('[data-item-id="late-other-task"]')).toHaveCount(0);
+  await expect(page.locator(".history-progress")).toHaveCount(0);
   expect(errors).toEqual([]);
   await context.close();
 }
@@ -285,6 +291,10 @@ async function open(page) {
 {
   const { context, page } = await setup(390);
   let earlierRequests = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
   await context.route("**/api/threads/demo-0/turns?*", (route) =>
     route.fulfill({
       json: {
@@ -293,29 +303,33 @@ async function open(page) {
       },
     }),
   );
-  await context.route("**/api/threads/demo-0/turns/turn-0/items?*", (route) => {
-    const cursor = new URL(route.request().url()).searchParams.get("cursor");
-    const n = cursor ? Number(cursor.slice(1)) : 0;
-    if (cursor) earlierRequests++;
-    return route.fulfill({
-      json: {
-        data:
-          n === 8
-            ? [
-                {
-                  item: {
-                    id: "after-budget",
-                    type: "userMessage",
-                    text: "触摸继续恢复原始要求。",
+  await context.route(
+    "**/api/threads/demo-0/turns/turn-0/items?*",
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      const n = cursor ? Number(cursor.slice(1)) : 0;
+      if (cursor) earlierRequests++;
+      if (n === 7) await gate;
+      return route.fulfill({
+        json: {
+          data:
+            n === 8
+              ? [
+                  {
+                    item: {
+                      id: "after-budget",
+                      type: "userMessage",
+                      text: "触摸继续恢复原始要求。",
+                    },
                   },
-                },
-              ]
-            : tools(n),
-        nextCursor: n < 8 ? `p${n + 1}` : null,
-        samayaCursor: 0,
-      },
-    });
-  });
+                ]
+              : tools(n),
+          nextCursor: n < 8 ? `p${n + 1}` : null,
+          samayaCursor: 0,
+        },
+      });
+    },
+  );
   await open(page);
   await expect.poll(() => earlierRequests).toBe(6);
   await page.waitForTimeout(250);
@@ -330,7 +344,23 @@ async function open(page) {
     event("touchstart", 200);
     event("touchmove", 250);
   });
+  const spinner = page.locator(".history-progress");
+  await expect(spinner).toHaveText("正在加载更早的对话");
+  await expect(spinner).toHaveCSS("pointer-events", "none");
+  const hint = await spinner.boundingBox();
+  const viewport = await page.locator(".detail-scroll").boundingBox();
+  const composer = await page.locator(".composer-input").boundingBox();
+  expect(hint.y).toBeCloseTo(viewport.y + viewport.height);
+  expect(hint.y + hint.height).toBeLessThanOrEqual(composer.y);
+  expect(hint.width).toBe(10);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator(".history-loading-icon")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  release();
   await expect(page.locator('[data-item-id="after-budget"]')).toBeVisible();
+  await expect(spinner).toHaveCount(0);
   expect(earlierRequests).toBe(8);
   await context.close();
 }

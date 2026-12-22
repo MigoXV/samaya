@@ -78,6 +78,7 @@ try {
   await expect(work).toContainText("上下文整理 · 2秒");
   await expect(work).toContainText("上下文整理 · 1秒");
   await expect(work.locator("[data-item-id]")).toHaveCount(0);
+  await work.locator(".work-tools-toggle").click();
   await work.locator(".work-activity summary").click();
   const reader = page.locator(".detail-scroll");
   await reader.evaluate((el) => (el.scrollTop = el.scrollHeight));
