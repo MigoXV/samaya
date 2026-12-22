@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -23,6 +24,7 @@ import {
   isProcessItem,
   lastNativeTime,
   nativeTime,
+  reconcileConversationItems,
   workSegments,
   userMessageTime,
 } from "./work-history";
@@ -776,8 +778,12 @@ function TurnHistory({
       clearInterval(reconcile);
     };
   }, [tid, turn.id, turn.status, load, base, tab, generation]);
+  const conversationItems = useMemo(
+    () => reconcileConversationItems(items),
+    [items],
+  );
   const merged = [
-    ...items,
+    ...conversationItems,
     ...Object.entries(live)
       .filter(([id]) => !items.some((i) => i.id === id))
       .map(([id, v]) => ({ id, type: v.kind, status: "inProgress" }) as Item),
@@ -787,8 +793,9 @@ function TurnHistory({
   }, [onTimeline, turn, items]);
   const deliveries = useInputDeliveries(tid);
   useLayoutEffect(() => {
-    if (deliveries.length && tab === "work") reconcileInputs(tid, items);
-  }, [deliveries, tid, items, tab]);
+    if (deliveries.length && tab === "work")
+      reconcileInputs(tid, conversationItems);
+  }, [deliveries, tid, conversationItems, tab]);
   // If a successful receipt overtook a missed userMessage event, read the
   // affected turn once. A normal native echo cancels this before it fires.
   const unconfirmed = deliveries.find(
@@ -802,7 +809,7 @@ function TurnHistory({
     return () => clearTimeout(timer);
   }, [unconfirmed, tab, load]);
   const requirement = latest
-    ? [...items].reverse().find((i) => i.type === "userMessage")
+    ? [...conversationItems].reverse().find((i) => i.type === "userMessage")
     : undefined;
   const files = items.flatMap(
     (i) => i.changes?.map((c) => ({ path: c.path, id: i.id })) || [],

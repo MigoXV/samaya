@@ -225,6 +225,49 @@ export function mergeHistoryItems(
   ];
 }
 
+function conversationIdentity(item: Item): string | undefined {
+  if (item.type === "userMessage") {
+    if (typeof item.clientId === "string" && item.clientId)
+      return JSON.stringify([item.type, "clientId", item.clientId]);
+    const content = item.content?.length ? item.content : item.text;
+    if (content) return JSON.stringify([item.type, content]);
+  }
+  if (item.type === "agentMessage" && item.text)
+    return JSON.stringify([
+      item.type,
+      item.phase ?? null,
+      item.text,
+      item.questions ?? null,
+      item.delivery ?? null,
+    ]);
+}
+
+// Reconstructed history can assign item-N IDs to messages already observed
+// over SSE. Keep the live rows, including their timestamps and activity anchors.
+export function reconcileConversationItems(items: Item[]): Item[] {
+  const reconstructed = /^item-\d+$/;
+  if (!items.some((item) => reconstructed.test(item.id))) return items;
+  const observed = new Map<string, number>();
+  for (const item of items) {
+    if (reconstructed.test(item.id)) continue;
+    const identity = conversationIdentity(item);
+    if (identity) observed.set(identity, (observed.get(identity) ?? 0) + 1);
+  }
+  if (!observed.size) return items;
+
+  // Pair copies one at a time from the newest end, where history paging starts.
+  // Repeated messages in either source keep their own rows.
+  const kept: Item[] = [];
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    const identity = reconstructed.test(item.id) && conversationIdentity(item);
+    const count = identity ? observed.get(identity) : undefined;
+    if (identity && count) observed.set(identity, count - 1);
+    else kept.push(item);
+  }
+  return kept.reverse();
+}
+
 export function userMessageTime(
   item: Item,
   first: boolean,
