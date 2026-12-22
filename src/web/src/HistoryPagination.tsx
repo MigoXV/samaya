@@ -3,6 +3,7 @@ import { preserveMessagePosition } from "./reading-position";
 import { useContext, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
+import { createPortal } from "react-dom";
 import { api } from "./api";
 import { ItemView } from "./components";
 import { historyItem } from "./work-history";
@@ -12,6 +13,7 @@ type QuestionWindow = {
   turnId: string;
   data: ItemEntry[];
   earlier: boolean;
+  finished: boolean;
   newer: boolean;
 };
 
@@ -40,6 +42,50 @@ function focusQuestion(reader: HTMLElement, form: HTMLElement) {
   form.focus({ preventScroll: true });
 }
 
+// Keep the spinner outside the scrolling content and its pagination height budget.
+function HistoryProgress({
+  region,
+  pending,
+  earlier,
+  finished,
+}: {
+  region: RefObject<HTMLElement | null>;
+  pending: boolean;
+  earlier: boolean;
+  finished: boolean;
+}) {
+  const started = useRef<number | null>(null);
+  const [surface, setSurface] = useState<Element | null>(null);
+  useEffect(() => {
+    const host = region.current?.closest(".reading-surface");
+    if (!host) return;
+    // Bridge the layout frames between consecutive cursor requests.
+    const now = performance.now();
+    if (pending) started.current ??= now;
+    const elapsed = now - (started.current ?? now);
+    const timer = window.setTimeout(
+      () => {
+        if (!pending) started.current = null;
+        setSurface(pending ? host : null);
+      },
+      pending ? Math.max(0, 150 - elapsed) : 180,
+    );
+    return () => window.clearTimeout(timer);
+  }, [pending, region]);
+  if (!surface) return null;
+  return createPortal(
+    <span className="history-progress" data-pending={pending} role="status">
+      <span className="history-loading-icon" aria-hidden="true" />
+      {!finished && (
+        <span className="sr-only">
+          {earlier ? "正在加载更早的对话" : "正在加载对话"}
+        </span>
+      )}
+    </span>,
+    surface,
+  );
+}
+
 // One reader-facing boundary owns both native pagination levels.
 export function HistoryPagination({
   tid,
@@ -59,6 +105,7 @@ export function HistoryPagination({
   retryTurns: () => Promise<unknown>;
 }) {
   const { target: jump, stop } = useContext(AsyncQuestionContext) ?? {};
+  const [earlier, setEarlier] = useState(false);
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const [focused, setFocused] = useState<QuestionWindow | null>(null);
@@ -73,6 +120,7 @@ export function HistoryPagination({
   const failure = error || pageError?.error;
   const ready = pages.every((p) => p?.ready);
   const more = hasEarlierTurns || pages.some((p) => p?.cursor);
+  const finished = !more && ready && !loading;
 
   const path = "/threads/" + encodeURIComponent(tid) + "/turns/";
   const questionId = jump?.questionItemId;
@@ -145,6 +193,7 @@ export function HistoryPagination({
     let touchY = 0;
     const request = (load: HistoryPage["load"]) => {
       busy.current = true;
+      setEarlier(initialDone.current && !jump);
       setLoading(true);
       void load()
         .then((requests) => {
@@ -293,6 +342,7 @@ export function HistoryPagination({
   async function retry() {
     if (busy.current) return;
     busy.current = true;
+    setEarlier(true);
     setLoading(true);
     batch.current = null;
     armed.current = true;
@@ -363,16 +413,17 @@ export function HistoryPagination({
             重试
           </button>
         </span>
-      ) : loading || !ready ? (
-        <span role="status">
-          <span className="history-loading-icon" aria-hidden="true">
-            ◌
-          </span>{" "}
-          正在载入更早对话…
-        </span>
-      ) : !more ? (
-        <span>已到对话起点</span>
-      ) : null}
+      ) : (
+        <>
+          {finished && <span>已到对话起点</span>}
+          <HistoryProgress
+            region={region}
+            pending={loading || !ready}
+            earlier={earlier}
+            finished={finished}
+          />
+        </>
+      )}
     </div>
   );
 }

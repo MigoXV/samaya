@@ -50,11 +50,13 @@ page.setDefaultTimeout(10000);
 await page.goto(process.env.SAMAYA_UI_TEST_URL || "http://127.0.0.1:8765");
 await expect(page.locator(".task-overview")).toBeVisible();
 await page.locator('[data-task-id="demo-0"].overview-task').click();
-await expect(page.locator(".command-record")).toHaveCount(5);
+await expect(page.locator(".command-record")).toHaveCount(0);
 const work = page.locator(".work-process");
 const disclosure = work.locator(".work-disclosure");
 await expect(work).toHaveCount(1);
 await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+await expect(work.locator(".work-tools-toggle")).toContainText("6 次工具调用");
+await work.locator(".work-tools-toggle").click();
 const commands = work.locator(".work-activity").filter({ hasText: "执行命令" });
 await expect(commands.locator(":scope > summary")).toContainText(
   "5 次 · 2 项异常",
@@ -68,6 +70,7 @@ await disclosure.click();
 await expect(disclosure).toHaveAttribute("aria-expanded", "true");
 await commands.locator(":scope > summary").click();
 await expect(commands).toHaveAttribute("open", "");
+await expect(page.locator(".command-record")).toHaveCount(5);
 for (const theme of ["vallum", "abyssus"]) {
   await page.evaluate(
     (value) => window.samayaTheme.setPreference(value),

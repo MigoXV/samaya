@@ -125,7 +125,7 @@ try {
   await expect(
     page.getByText("布局已调整，正在检查对齐。", { exact: true }),
   ).toBeVisible();
-  await expect(work.locator(".work-anomaly")).toHaveText("1 项工具异常");
+  await expect(work.locator(".work-anomaly")).toHaveCount(0);
   await expect(page.getByText("不可见推理", { exact: true })).toHaveCount(0);
   await expect(page.locator(".conversation-time time")).toHaveAttribute(
     "datetime",
@@ -138,6 +138,13 @@ try {
       .evaluate((el) => getComputedStyle(el).animationName),
   ).toBe("work-shimmer");
   const activeTool = work.locator(".is-active-tool");
+  const toggle = work.locator(".work-tools-toggle");
+  await expect(toggle).toContainText("9 次工具调用");
+  await expect(toggle).toContainText("1 项异常");
+  await expect(toggle).toHaveCSS("height", "24px");
+  await expect(work.locator(".work-activity")).toHaveCount(0);
+  await expect(toggle.locator("..")).toHaveCSS("margin", "6px 0px");
+  await toggle.click();
   await expect(activeTool).toHaveText("核实主题令牌与布局高度影响");
   await expect(activeTool).toHaveCSS("animation-name", "work-shimmer");
   await page.screenshot({ path: "../../.samaya/work-process/running.png" });
@@ -189,15 +196,8 @@ try {
   await expect(
     page.getByText("先核对已有布局。", { exact: true }),
   ).toBeVisible();
-  const more = work.getByRole("button", { name: "再看 4 项" });
-  const chipHeights = await more
-    .locator("..")
-    .locator(":scope > *")
-    .evaluateAll((chips) =>
-      chips.map((chip) => chip.getBoundingClientRect().height),
-    );
-  expect(chipHeights).toEqual([24, 24, 24, 24]);
-  await more.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await work.locator(".work-activity > summary").filter({ hasText: "执行命令" }).click();
   await expect(
     work.getByText("pnpm lint", { exact: true }).first(),
   ).toBeVisible();
@@ -272,6 +272,7 @@ try {
   await expect(page.getByText("先核对已有布局。", { exact: true })).toHaveCount(
     0,
   );
+  await expect(work.locator(".work-anomaly")).toHaveText("1 项工具异常");
   await expect(page.locator('[data-item-id="final"]')).toBeVisible();
   for (const theme of ["vallum", "abyssus"]) {
     await page.evaluate((t) => window.samayaTheme.setPreference(t), theme);
