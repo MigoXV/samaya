@@ -12,6 +12,7 @@ import "katex/dist/katex.min.css";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { MarkdownImage } from "./MarkdownImage";
 import { remarkLinkBoundaries } from "./link-boundaries";
+import { rehypeColorSwatches } from "./color-swatches";
 
 function MarkdownPre({ children }: { children?: ReactNode }) {
   const pre = useRef<HTMLPreElement>(null);
@@ -55,7 +56,7 @@ const remarkPlugins = [
   remarkDisplayMath,
   remarkLinkBoundaries,
 ];
-const rehypePlugins = [rehypeKatex];
+const rehypePlugins = [rehypeColorSwatches, rehypeKatex];
 
 export function MarkdownContent({
   text,
