@@ -24,7 +24,7 @@
     "test:figma": "node tests/figma-sync-v6.mjs && node tests/model-selector.mjs && node tests/decision-search.mjs && node tests/usage-settings.mjs",
     "test:workspace-features": "node tests/shell-commands.mjs && node tests/prompt-navigation.mjs && node tests/session-controls.mjs && node tests/workspace-features.mjs && node tests/notification-settings.mjs && node tests/home-workspace.mjs && node --test tests/notification-worker.test.mjs",
     "test:scope": "node tests/stable-order.mjs && node tests/workspace-hide.mjs && node tests/workspace-search.mjs && node tests/overview-scope-v7.mjs && node tests/workspace-overview.mjs && node tests/overview-retention.mjs",
-    "test:media": "node tests/markdown-media.mjs && node tests/mermaid-layout.mjs",
+    "test:media": "node tests/markdown-media.mjs && node tests/color-swatches.mjs && node tests/mermaid-layout.mjs",
     "test:links": "node --test tests/link-boundaries.test.mjs && node tests/platform-links.mjs",
     "test:paste": "node --test tests/pasted-text.test.mjs && node tests/pasted-text.mjs",
     "test:work": "node --test tests/work-history.test.mjs && node tests/execution-display.mjs && node tests/long-history.mjs"
